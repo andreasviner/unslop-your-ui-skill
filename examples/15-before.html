@@ -1,0 +1,22 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width">
+<title>Orders</title>
+<link rel="stylesheet" href="style.css">
+<style>#box { height: 200px; overflow: auto }</style>
+<main>
+  <header><h1>Orders</h1><button id="all">Show all</button></header>
+  <div id="box" tabindex="0" role="region" aria-label="Orders"><ul>
+    <li class="row"><h2>Bench vise</h2><span>€85</span></li>
+    <li class="row"><h2>Hand plane</h2><span>€140</span></li>
+    <li class="row"><h2>Clamp set</h2><span>€62</span></li>
+  </ul></div>
+</main>
+<script>
+  const more = [["Marking gauge", "€28"], ["Chisel roll", "€96"], ["Mallet", "€31"], ["Sharpening stone", "€54"]];
+  document.getElementById("all").onclick = async () => {
+    await new Promise((r) => setTimeout(r, 300)); // the server answers
+    document.querySelector("#box ul").insertAdjacentHTML("beforeend", more.map(([n, p]) => `<li class="row"><h2>${n}</h2><span>${p}</span></li>`).join(""));
+  };
+</script>

@@ -1,0 +1,7 @@
+# Generated screenshots & audit output
+.unslop/
+
+# Dependencies & OS files
+node_modules/
+.DS_Store
+Thumbs.db

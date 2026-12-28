@@ -1,0 +1,19 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width">
+<title>Tables tonight</title>
+<link rel="stylesheet" href="style.css">
+<style>.stats { display: grid; grid-template-columns: repeat(3,1fr); gap: 8px; margin: 14px 0 } .stats div { background: #f5f6f7; padding: 12px } .stats b { display: block; font-size: 20px } .chips { display: flex; gap: 6px; margin-bottom: 12px } .chips button { border-radius: 20px; min-height: 32px }</style>
+<main>
+  <header style="margin-bottom:4px"><h1>Tables tonight</h1><button class="primary">Add reservation</button></header>
+  <p class="muted">Welcome back, Dario. Here is what is happening tonight.</p>
+  <div class="stats"><div><b>46</b><span>Guests</span></div><div><b>87%</b><span>Full</span></div><div><b>4.6</b><span>Rating</span></div></div>
+  <div class="chips"><button>All</button><button>Seated</button><button>Late</button></div>
+  <ul>
+    <li class="row"><div><h2>Mira Olsen</h2><p class="muted">Window table</p><p class="muted">Reserved 2 days ago by phone</p></div><span>18:30</span></li>
+    <li class="row"><div><h2>Kofi Mensah</h2><p class="muted">Garden table</p><p class="muted">Reserved 3 days ago by phone</p></div><span>19:00</span></li>
+    <li class="row"><div><h2>Jun Park</h2><p class="muted">Bar seats</p><p class="muted">Reserved 5 days ago by phone</p></div><span>19:15</span></li>
+    <li class="row"><div><h2>Elif Kaya</h2><p class="muted">Long table</p><p class="muted">Reserved 6 days ago by phone</p></div><span>20:00</span></li>
+  </ul>
+</main>

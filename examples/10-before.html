@@ -1,0 +1,22 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width">
+<title>Notes</title>
+<link rel="stylesheet" href="style.css">
+<style>.skeleton { background: #e4e6e9; border-radius: 6px } .person { display: flex; gap: 12px; align-items: center; height: 64px } .person > :nth-child(2) { flex: 1 } .face { width: 36px; height: 36px; border-radius: 50%; background: #d5dade; display: grid; place-items: center; font-size: 14px; font-weight: 600 }</style>
+<main><h1>Notes</h1><div id="list" style="min-height:260px"></div></main>
+<script>
+  const list = document.getElementById("list"), wait = (ms) => new Promise((r) => setTimeout(r, ms));
+  const people = [["TB","Tova Berg","Can you check page four?","9:20"],["RS","Ravi Sen","The new draft is ready","8:55"],["AM","Ada Moreau","Thanks, that fixed it","Mon"],["OK","Omar Khan","See you on Thursday","Sun"]];
+  const loaded = () => list.innerHTML = people.map(([i, n, m, t]) => `<div class="person"><span class="face">${i}</span><div><h2>${n}</h2><p class="muted">${m}</p></div><span class="muted">${t}</span></div>`).join("");
+  (async () => {
+    list.innerHTML = `<div style="display:grid;grid-template-columns:1fr 1fr;gap:10px">${`<div class="skeleton" style="height:120px"></div>`.repeat(4)}</div>`; // the route
+    await wait(500);
+    list.innerHTML = `<p class="muted" style="text-align:center;padding-top:100px">No notes yet</p>`; // data is undefined, so the list looks empty
+    await wait(400);
+    list.innerHTML = `<div class="skeleton" style="height:18px;margin-top:14px"></div>`.repeat(7); // the component
+    await wait(500);
+    loaded();
+  })();
+</script>

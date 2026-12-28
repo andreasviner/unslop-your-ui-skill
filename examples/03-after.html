@@ -1,0 +1,23 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width">
+<title>Tasks</title>
+<link rel="stylesheet" href="style.css">
+<style>.options { border: 1px solid #b9bfc6; border-radius: 6px; padding: 4px } .options li { padding: 8px 10px; border-radius: 4px } .options li[aria-selected="true"] { background: #eceef0 }</style>
+<main><header><h1>Tasks</h1><button class="primary" id="new" onclick="task.showModal()">New task</button></header><p>Order paper samples</p></main>
+<dialog id="task" aria-labelledby="t1"><h2 id="t1">New task</h2>
+  <div class="field"><label for="n">Name</label><input id="n" value="Print the menu"></div>
+  <div class="field"><label for="assign">People</label>
+    <input id="assign" role="combobox" aria-expanded="false" aria-controls="who" autocomplete="off">
+    <ul class="options" id="who" role="listbox" aria-label="People" hidden><li role="option" aria-selected="true">Lea Novak</li><li role="option" aria-selected="false">Leon Baptista</li></ul>
+  </div>
+  <div class="actions"><button onclick="task.close()">Cancel</button><button class="primary">Create task</button></div>
+</dialog>
+<script>
+  const input = document.getElementById('assign'), list = document.getElementById('who');
+  const open = (on) => { list.hidden = !on; input.setAttribute('aria-expanded', on); };
+  input.onfocus = () => open(true);
+  input.onblur = () => open(false);
+  list.onmousedown = (e) => { e.preventDefault(); input.value = e.target.textContent; open(false); };
+</script>

@@ -1,0 +1,16 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width">
+<title>Notifications</title>
+<link rel="stylesheet" href="style.css">
+<style>.switch { appearance: none; min-height: 0; width: 42px; height: 24px; padding: 0; border: 0; border-radius: 12px; background: radial-gradient(circle 9px at 12px 50%, #fff 98%, transparent) #8a929b; cursor: pointer } .switch:checked { background: radial-gradient(circle 9px at 30px 50%, #fff 98%, transparent) #15171a } .pair { display: flex; background: #e7e9ec; border-radius: 20px; padding: 3px } .pair button { min-height: 28px; padding: 0 10px; border-radius: 20px; background: none } .pair button:first-child { background: #fff }</style>
+<main>
+  <header><h1>Notifications</h1></header>
+  <ul>
+    <li class="row"><div style="flex:1"><h2>New orders</h2><p class="muted">When someone buys a print</p></div><input type="checkbox" role="switch" class="switch" checked aria-label="New orders"></li>
+    <li class="row"><div style="flex:1"><h2>Returns</h2><p class="muted">When a print comes back</p></div><input type="checkbox" checked aria-label="Returns" style="width:20px;min-height:0;height:20px"></li>
+    <li class="row"><div style="flex:1"><h2>Reviews</h2><p class="muted">When someone writes a review</p></div><select aria-label="Reviews" style="width:90px"><option>Yes</option><option>No</option></select></li>
+    <li class="row"><div style="flex:1"><h2>Payouts</h2><p class="muted">When money reaches your bank</p></div><div class="pair" role="group" aria-label="Payouts"><button aria-pressed="true">On</button><button aria-pressed="false">Off</button></div></li>
+  </ul>
+</main>

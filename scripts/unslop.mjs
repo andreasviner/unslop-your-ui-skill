@@ -31,7 +31,8 @@ const HELP = `Usage:
   unslop.mjs pages <page> <page> ... [options]      compare width, titles, rows, buttons and clock across pages
   unslop.mjs pages <url> --tabs <css> [options]     compare all tabs on one page
   unslop.mjs compare <before-dir> <after-dir>
-  unslop.mjs review <before-dir> <after-dir> [opt]  open a before/after review page (Accept, Reject, Notes)
+  unslop.mjs review <review.json> [options]         open one-change-at-a-time review page (Accept/Decline/Note)
+  unslop.mjs review <before-dir> <after-dir> [opt]  review a single before/after pair
 
 A page is a URL, optionally with steps: "http://localhost:3000 | text:Settings"
 
@@ -42,7 +43,6 @@ Options:
   --do <steps>       Reach a state first, and film that instead of the first load. Steps separated by ";":
                      click:<css>  text:<visible label>  type:<css>=<value>  hover:<css>  press:<key>  wait:<ms>
   --tabs <css>       With pages: click each matching visible tab on one URL and compare width and look
-  --changes <file>   With review: JSON list of changes ({ id, rule, title, summary, files, deleted })
   --port <n>         With review: local port to serve on (default: random free port)
   --static           With review: write review.html and exit without starting a server
   --no-open          With review: do not automatically open the browser
@@ -591,7 +591,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1]
       if (!rest[i].startsWith('--')) { args.push(rest[i]); continue; }
       const key = rest[i].slice(2);
       if (['static', 'no-open'].includes(key)) { opt[key] = true; continue; }
-      if (!['out', 'viewport', 'delay', 'do', 'tabs', 'changes', 'port', 'root', 'cdp'].includes(key) || rest[i + 1] === undefined) throw new Error(`Unknown or incomplete option --${key}\n\n${HELP}`);
+      if (!['out', 'viewport', 'delay', 'do', 'tabs', 'port', 'root', 'cdp', 'title', 'rule'].includes(key) || rest[i + 1] === undefined) throw new Error(`Unknown or incomplete option --${key}\n\n${HELP}`);
       opt[key] = rest[++i];
     }
     if (cmd !== 'review' && typeof WebSocket === 'undefined') throw new Error(`Node 22 or newer is required (this is ${process.version}).`);
@@ -609,7 +609,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1]
       console.log(`\nLook at the clean pictures first, then read ${join(dir, 'report.md')}`);
     } else if (cmd === 'pages' && (args.length > 1 || (args.length === 1 && opt.tabs))) console.log((await pages(args, opt)).md);
     else if (cmd === 'compare' && args.length === 2) console.log(await compare(...args));
-    else if (cmd === 'review' && args.length === 2) {
+    else if (cmd === 'review' && (args.length === 1 || args.length === 2)) {
       const res = await review(args[0], args[1], opt, RULES);
       if (res.staticOnly) console.log(`Standalone review page written to ${res.htmlFile}`);
       else console.log(`\nSaved decisions to ${res.decisionsFile}\n\n${res.md}`);

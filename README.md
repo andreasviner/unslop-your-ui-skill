@@ -23,7 +23,7 @@ Ask your agent to run any of these:
 | Mode | What it does |
 | :--- | :--- |
 | **`unslop`** *(default)* | Screenshot the UI, fix all 40 rules in order, run a second pass to delete more, and verify before/after. |
-| **`unslop review`** | Fix all 40 rules, then open a local before/after review website where you click **Accept**, **Reject**, or **Note** per change before the agent reverts or adjusts them. |
+| **`unslop review`** | Apply one visual change at a time, then open a local review page showing each single before/after diff one by one to **Accept**, **Decline**, or add a **Note**. |
 | **`unslop audit`** | Screenshot and report findings across all 40 rules without editing any files. |
 | **`unslop build`** | Build new UI following real-app patterns and all 40 rules, then screenshot and verify it. |
 
@@ -35,7 +35,7 @@ Run the scanner directly (needs Node 22+ and Chrome, Chromium, or Edge):
 node scripts/unslop.mjs scan http://localhost:3000 --out .unslop/before
 node scripts/unslop.mjs pages http://localhost:3000 --tabs ".tab-btn"
 node scripts/unslop.mjs compare .unslop/before .unslop/after
-node scripts/unslop.mjs review .unslop/before .unslop/after --changes .unslop/changes.json
+node scripts/unslop.mjs review .unslop/review.json
 ```
 
 ## What's Inside

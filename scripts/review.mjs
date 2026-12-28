@@ -1,109 +1,97 @@
-// Builds a self-contained before/after review page where you can Accept, Reject, or add Notes per change.
-// Optional local server saves review-decisions.json and prints a Markdown summary for the agent.
+// Builds a focused one-change-at-a-time before/after review website (Accept, Decline, Note).
+// Primary input: review.json with one before/after screenshot pair per single change.
+// Also supports two scan directories directly (beforeDir, afterDir) as a single-change deck.
 import { spawn } from 'node:child_process';
 import { createServer } from 'node:http';
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 
 function readJson(file) {
   return JSON.parse(readFileSync(file, 'utf8'));
 }
 
-function imgDataUri(dir, file) {
-  const full = join(dir, file);
-  if (!existsSync(full)) return null;
-  const ext = file.toLowerCase().endsWith('.jpg') || file.toLowerCase().endsWith('.jpeg') ? 'jpeg' : 'png';
-  return `data:image/${ext};base64,${readFileSync(full).toString('base64')}`;
+function imgDataUri(filePath) {
+  if (!existsSync(filePath)) return null;
+  const ext = filePath.toLowerCase().endsWith('.jpg') || filePath.toLowerCase().endsWith('.jpeg') ? 'jpeg' : 'png';
+  return `data:image/${ext};base64,${readFileSync(filePath).toString('base64')}`;
 }
 
-function buildItems(beforeReport, afterReport, changesPath, rules) {
-  const items = [];
-  const coveredRules = new Set();
-
-  if (changesPath) {
-    const raw = readJson(resolve(changesPath));
-    const list = Array.isArray(raw) ? raw : Array.isArray(raw.changes) ? raw.changes : [];
-    for (const [idx, c] of list.entries()) {
-      const rule = c.rule ? Number(c.rule) : null;
-      if (rule) coveredRules.add(rule);
-      items.push({
-        id: String(c.id || `change-${idx + 1}`),
-        rule,
-        ruleName: rule ? (rules[rule] || `Rule #${rule}`) : '',
-        title: String(c.title || (rule ? rules[rule] : `Change ${idx + 1}`)),
-        summary: String(c.summary || ''),
-        files: Array.isArray(c.files) ? c.files.map(String) : c.file ? [String(c.file)] : [],
-        deleted: Array.isArray(c.deleted) ? c.deleted.map(String) : [],
-      });
-    }
+function loadShots(ref, baseDir) {
+  if (!ref) return [];
+  const abs = existsSync(resolve(baseDir, ref)) ? resolve(baseDir, ref) : resolve(ref);
+  if (!existsSync(abs)) return [];
+  if (statSync(abs).isFile()) {
+    const uri = imgDataUri(abs);
+    return uri ? [{ viewport: 'default', label: 'Page', srcs: [uri] }] : [];
   }
-
-  // Also include any scanner-measured rule diffs not already covered in --changes.
-  const bFirst = beforeReport.views?.[0];
-  const aFirst = afterReport.views?.[0];
-  if (bFirst && aFirst) {
-    for (const [numStr, ruleName] of Object.entries(rules)) {
-      const num = Number(numStr);
-      if (coveredRules.has(num)) continue;
-      const bHits = (bFirst.findings || []).filter((f) => f.rule === num);
-      const aHits = (aFirst.findings || []).filter((f) => f.rule === num);
-      if (!bHits.length && !aHits.length) continue;
-      if (bHits.length === aHits.length && bHits.every((f, i) => f.message === aHits[i]?.message)) continue;
-      const sample = bHits[0]?.message || aHits[0]?.message || '';
-      items.push({
-        id: `rule-${num}`,
-        rule: num,
-        ruleName,
-        title: ruleName,
-        summary: `${bHits.length} before -> ${aHits.length} after${sample ? `. ${sample}` : ''}`,
-        files: [],
-        deleted: [],
-      });
-    }
-  }
-
-  if (!items.length) {
-    items.push({
-      id: 'overall',
-      rule: null,
-      ruleName: '',
-      title: 'Overall visual changes',
-      summary: 'Compare the before and after screenshots across viewports.',
-      files: [],
-      deleted: [],
-    });
-  }
-  return items;
+  const repPath = join(abs, 'report.json');
+  if (!existsSync(repPath)) return [];
+  const rep = readJson(repPath);
+  return (rep.views || []).map((v) => {
+    const w = Number(String(v.viewport).split('x')[0]) || 0;
+    return {
+      viewport: v.viewport,
+      label: w && w < 700 ? `Mobile (${v.viewport})` : `Desktop (${v.viewport})`,
+      srcs: (v.files?.clean || []).map((f) => imgDataUri(join(abs, f))).filter(Boolean),
+    };
+  }).filter((v) => v.srcs.length);
 }
 
-function buildPayload(beforeDir, afterDir, beforeReport, afterReport, items) {
-  const views = (afterReport.views || []).map((a) => {
-    const b = (beforeReport.views || []).find((x) => x.viewport === a.viewport);
-    const w = Number(String(a.viewport).split('x')[0]) || 0;
-    const label = w && w < 700 ? `Mobile (${a.viewport})` : `Desktop (${a.viewport})`;
-    const countFindings = (v) => (v?.findings || []).filter((f) => f.confidence === 'high').length;
+function pairViews(beforeShots, afterShots) {
+  const list = afterShots.length ? afterShots : beforeShots;
+  return list.map((a, idx) => {
+    const b = beforeShots.find((x) => x.viewport === a.viewport) || beforeShots[idx] || { srcs: [] };
     return {
       viewport: a.viewport,
-      label,
-      beforeClean: (b?.files?.clean || []).map((f) => imgDataUri(beforeDir, f)).filter(Boolean),
-      afterClean: (a.files?.clean || []).map((f) => imgDataUri(afterDir, f)).filter(Boolean),
-      beforeLoad: (b?.files?.load || []).map((f) => imgDataUri(beforeDir, f)).filter(Boolean),
-      afterLoad: (a.files?.load || []).map((f) => imgDataUri(afterDir, f)).filter(Boolean),
-      metrics: {
-        words: [b?.metrics?.words ?? null, a.metrics?.words ?? null],
-        controls: [b?.metrics?.controls ?? null, a.metrics?.controls ?? null],
-        fontSizes: [b?.metrics?.fontSizes ?? null, a.metrics?.fontSizes ?? null],
-        layoutShift: [b?.metrics?.layoutShift ?? null, a.metrics?.layoutShift ?? null],
-        measuredFindings: [b ? countFindings(b) : null, countFindings(a)],
-      },
+      label: a.label,
+      before: b.srcs,
+      after: afterShots.length ? a.srcs : [],
     };
   });
+}
+
+function loadManifest(targetOrBefore, maybeAfter, opt, rules) {
+  // Mode 1: single manifest file (unslop.mjs review .unslop/review.json)
+  if (!maybeAfter) {
+    const manifestPath = resolve(targetOrBefore);
+    const baseDir = dirname(manifestPath);
+    const raw = readJson(manifestPath);
+    const list = Array.isArray(raw) ? raw : Array.isArray(raw.changes) ? raw.changes : [];
+    const target = (!Array.isArray(raw) && raw.target) || '';
+    const changes = list.map((c, idx) => {
+      const rule = c.rule ? Number(c.rule) : null;
+      const beforeShots = loadShots(c.before, baseDir);
+      const afterShots = loadShots(c.after, baseDir);
+      return {
+        id: String(c.id || `c${idx + 1}`),
+        rule,
+        title: String(c.title || (rule ? rules[rule] : `Change ${idx + 1}`)),
+        file: String(c.file || (Array.isArray(c.files) ? c.files[0] : '') || ''),
+        commit: c.commit ? String(c.commit) : '',
+        views: pairViews(beforeShots, afterShots),
+      };
+    });
+    const outDir = baseDir;
+    return { target, changes, outDir };
+  }
+
+  // Mode 2: two scan dirs (unslop.mjs review <before-dir> <after-dir>)
+  const bDir = resolve(targetOrBefore), aDir = resolve(maybeAfter);
+  const bRep = existsSync(join(bDir, 'report.json')) ? readJson(join(bDir, 'report.json')) : {};
+  const aRep = existsSync(join(aDir, 'report.json')) ? readJson(join(aDir, 'report.json')) : {};
+  const views = pairViews(loadShots(bDir, process.cwd()), loadShots(aDir, process.cwd()));
+  let title = opt.title || 'Visual change';
+  let rule = opt.rule ? Number(opt.rule) : null;
+  if (!opt.title && bRep.views?.[0] && aRep.views?.[0]) {
+    const bRules = new Set((bRep.views[0].findings || []).map((f) => f.rule));
+    const aRules = new Set((aRep.views[0].findings || []).map((f) => f.rule));
+    const fixed = [...bRules].filter((r) => !aRules.has(r));
+    if (fixed.length === 1) { rule = fixed[0]; title = rules[rule] || `Rule #${rule}`; }
+  }
   return {
-    target: afterReport.target || beforeReport.target || '',
-    steps: afterReport.steps || '',
-    generatedAt: new Date().toISOString(),
-    views,
-    items,
+    target: aRep.target || bRep.target || '',
+    changes: [{ id: 'c1', rule, title, file: '', commit: '', views }],
+    outDir: aDir,
   };
 }
 
@@ -120,36 +108,40 @@ function renderHtml(payload, liveServer) {
   :root {
     --bg: #f6f6f4;
     --surface: #ffffff;
-    --subtle: #efefec;
+    --subtle: #eeeeea;
     --border: #e2e2dd;
-    --border-strong: #c8c8c1;
+    --border-strong: #c6c6bf;
     --ink: #15171a;
     --muted: #5c6066;
     --accept-bg: #e7f4ec;
     --accept-ink: #165b33;
     --accept-border: #b6dfc5;
-    --reject-bg: #fbeaea;
-    --reject-ink: #8f1d1d;
-    --reject-border: #efc0c0;
+    --decline-bg: #fbeaea;
+    --decline-ink: #8f1d1d;
+    --decline-border: #efc0c0;
     --focus: #1b62d6;
-    --card-r: 18px;
+    --card-r: 16px;
     --inner-r: 6px;
   }
-  html { scrollbar-gutter: stable; background: var(--bg); color: var(--ink); font: 14px/1.5 system-ui, -apple-system, sans-serif; }
+  html { scrollbar-gutter: stable; background: var(--bg); color: var(--ink); font: 14px/1.45 system-ui, -apple-system, sans-serif; }
   body { min-height: 100vh; }
   button, textarea { font: inherit; color: inherit; }
   button { cursor: pointer; }
   :focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
 
-  .shell { max-width: 1280px; margin: 0 auto; padding: 24px 24px 48px; }
+  .shell { max-width: 1320px; margin: 0 auto; padding: 18px 20px 40px; }
+
   .topbar {
     display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between;
-    gap: 16px; padding-bottom: 20px; border-bottom: 1px solid var(--border);
+    gap: 12px; padding-bottom: 14px; border-bottom: 1px solid var(--border);
   }
-  .title-wrap h1 { font-size: 20px; font-weight: 700; line-height: 1.25; }
-  .title-wrap p { font-size: 13px; color: var(--muted); margin-top: 2px; word-break: break-all; }
-  .top-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+  .head-left { display: flex; flex-wrap: wrap; align-items: baseline; gap: 10px; min-width: 0; }
+  .step-counter { font-size: 13px; font-weight: 700; color: var(--muted); font-variant-numeric: tabular-nums; white-space: nowrap; }
+  .change-title { font-size: 18px; font-weight: 700; line-height: 1.25; }
+  .change-meta { font-size: 13px; color: var(--muted); font-variant-numeric: tabular-nums; }
+  .change-meta code { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 12px; }
 
+  .actions { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
   .btn {
     display: inline-flex; align-items: center; justify-content: center; gap: 6px;
     min-height: 36px; padding: 0 14px; border-radius: var(--inner-r);
@@ -158,56 +150,67 @@ function renderHtml(payload, liveServer) {
     transition: background-color 120ms ease, border-color 120ms ease;
   }
   .btn:hover { background: var(--subtle); }
-  .btn:disabled { opacity: 0.55; cursor: default; }
+  .btn:disabled { opacity: 0.45; cursor: default; }
   .btn.primary { background: var(--ink); color: #fff; border-color: var(--ink); }
   .btn.primary:hover { background: #2c2f34; border-color: #2c2f34; }
-  .btn[aria-pressed="true"].accept-btn { background: var(--accept-bg); color: var(--accept-ink); border-color: var(--accept-border); }
-  .btn[aria-pressed="true"].reject-btn { background: var(--reject-bg); color: var(--reject-ink); border-color: var(--reject-border); }
-  .btn[aria-pressed="true"].note-btn { background: var(--subtle); border-color: var(--ink); }
+  .btn.accept[aria-pressed="true"] { background: var(--accept-bg); color: var(--accept-ink); border-color: var(--accept-border); }
+  .btn.decline[aria-pressed="true"] { background: var(--decline-bg); color: var(--decline-ink); border-color: var(--decline-border); }
+  .btn.note[aria-pressed="true"] { background: var(--subtle); border-color: var(--ink); }
+  .kbd { font-size: 11px; color: var(--muted); font-weight: 500; }
+  .btn.primary .kbd { color: rgba(255,255,255,0.7); }
 
-  .status-banner {
-    margin-top: 16px; padding: 12px 16px; border-radius: var(--inner-r);
-    font-size: 14px; display: none;
-  }
-  .status-banner.ok { display: block; background: var(--accept-bg); color: var(--accept-ink); border: 1px solid var(--accept-border); }
-  .status-banner.err { display: block; background: var(--reject-bg); color: var(--reject-ink); border: 1px solid var(--reject-border); }
-
-  .controls-bar {
+  .strip {
     display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between;
-    gap: 12px; margin-top: 20px;
+    gap: 12px; margin-top: 12px;
   }
-  .seg { display: inline-flex; background: var(--subtle); padding: 3px; border-radius: 10px; gap: 2px; }
+  .pills { display: flex; flex-wrap: wrap; align-items: center; gap: 4px; }
+  .pill {
+    position: relative; min-width: 28px; height: 28px; padding: 0 8px;
+    border-radius: 6px; border: 1px solid var(--border); background: var(--surface);
+    font-size: 12px; font-weight: 600; color: var(--muted); font-variant-numeric: tabular-nums;
+  }
+  .pill:hover { background: var(--subtle); color: var(--ink); }
+  .pill.accepted { background: var(--accept-bg); color: var(--accept-ink); border-color: var(--accept-border); }
+  .pill.declined { background: var(--decline-bg); color: var(--decline-ink); border-color: var(--decline-border); }
+  .pill.current { border-color: var(--ink); color: var(--ink); box-shadow: inset 0 0 0 1px var(--ink); }
+  .pill.has-note::after {
+    content: ""; position: absolute; top: 3px; right: 3px; width: 5px; height: 5px;
+    border-radius: 50%; background: var(--ink);
+  }
+
+  .view-controls { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+  .seg { display: inline-flex; background: var(--subtle); padding: 3px; border-radius: 9px; gap: 2px; }
   .seg button {
-    border: 0; background: transparent; min-height: 30px; padding: 0 12px;
-    border-radius: 7px; font-size: 13px; font-weight: 600; color: var(--muted);
+    border: 0; background: transparent; min-height: 28px; padding: 0 10px;
+    border-radius: 6px; font-size: 13px; font-weight: 600; color: var(--muted);
   }
   .seg button[aria-pressed="true"] { background: var(--surface); color: var(--ink); box-shadow: 0 1px 2px rgba(0,0,0,0.08); }
 
-  .metrics {
-    display: flex; flex-wrap: wrap; gap: 20px; margin-top: 16px; padding: 12px 0;
-    border-top: 1px solid var(--border); border-bottom: 1px solid var(--border);
-    font-variant-numeric: tabular-nums;
+  .note-bar { margin-top: 12px; display: none; }
+  .note-bar.open { display: block; }
+  .note-bar textarea {
+    width: 100%; min-height: 60px; padding: 8px 12px; resize: vertical;
+    border: 1px solid var(--border-strong); border-radius: var(--inner-r);
+    background: var(--surface); font-size: 14px;
   }
-  .metric { display: flex; align-items: baseline; gap: 8px; }
-  .metric .k { font-size: 13px; color: var(--muted); }
-  .metric .v { font-size: 14px; font-weight: 600; }
 
-  .workspace { display: grid; grid-template-columns: minmax(0, 1.55fr) minmax(320px, 1fr); gap: 24px; margin-top: 20px; align-items: start; }
-  @media (max-width: 980px) { .workspace { grid-template-columns: 1fr; } }
+  .banner {
+    margin-top: 12px; padding: 10px 14px; border-radius: var(--inner-r);
+    font-size: 14px; display: none;
+  }
+  .banner.ok { display: block; background: var(--accept-bg); color: var(--accept-ink); border: 1px solid var(--accept-border); }
+  .banner.err { display: block; background: var(--decline-bg); color: var(--decline-ink); border: 1px solid var(--decline-border); }
 
   .viewer {
-    background: var(--surface); border: 1px solid var(--border);
-    border-radius: var(--card-r); padding: 12px;
+    margin-top: 14px; background: var(--surface); border: 1px solid var(--border);
+    border-radius: var(--card-r); padding: 10px;
   }
-  .sbs-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; align-items: start; }
-  @media (max-width: 720px) { .sbs-grid { grid-template-columns: 1fr; } }
-  .shot-col h2 { font-size: 13px; font-weight: 600; color: var(--muted); margin-bottom: 8px; }
-  .shot-frame {
-    border: 1px solid var(--border); border-radius: var(--inner-r); overflow: hidden;
-    background: var(--bg);
-  }
-  .shot-stack { display: flex; flex-direction: column; }
-  .shot-stack img { display: block; width: 100%; height: auto; }
+  .sbs { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; align-items: start; }
+  @media (max-width: 780px) { .sbs { grid-template-columns: 1fr; } }
+  .col-head { font-size: 13px; font-weight: 600; color: var(--muted); margin-bottom: 6px; }
+  .frame { border: 1px solid var(--border); border-radius: var(--inner-r); overflow: hidden; background: var(--bg); }
+  .stack { display: flex; flex-direction: column; }
+  .stack img, .frame canvas { display: block; width: 100%; height: auto; }
 
   .slider-wrap { position: relative; border: 1px solid var(--border); border-radius: var(--inner-r); overflow: hidden; background: var(--bg); user-select: none; }
   .slider-after { position: absolute; inset: 0; clip-path: inset(0 calc(100% - var(--pos, 50%)) 0 0); }
@@ -223,117 +226,81 @@ function renderHtml(payload, liveServer) {
   }
   .slider-tag.left { left: 10px; }
   .slider-tag.right { right: 10px; }
-  .slider-range {
-    position: absolute; inset: 0; width: 100%; height: 100%; margin: 0; opacity: 0; cursor: ew-resize;
-  }
-  .load-stack { display: grid; gap: 16px; }
-  .empty-note { padding: 24px; text-align: center; color: var(--muted); font-size: 13px; }
+  .slider-range { position: absolute; inset: 0; width: 100%; height: 100%; margin: 0; opacity: 0; cursor: ew-resize; }
+  .empty { padding: 32px; text-align: center; color: var(--muted); font-size: 13px; }
 
-  .panel {
-    background: var(--surface); border: 1px solid var(--border);
-    border-radius: var(--card-r); padding: 16px;
+  .summary-card {
+    margin-top: 14px; background: var(--surface); border: 1px solid var(--border);
+    border-radius: var(--card-r); padding: 20px; max-width: 760px;
   }
-  .panel-head {
-    display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between;
-    gap: 8px; padding-bottom: 12px; border-bottom: 1px solid var(--border);
+  .summary-counts { font-size: 14px; font-weight: 600; font-variant-numeric: tabular-nums; margin-bottom: 14px; }
+  .summary-list { list-style: none; padding: 0; border-top: 1px solid var(--border); }
+  .summary-row {
+    display: flex; align-items: center; justify-content: space-between; gap: 12px;
+    width: 100%; padding: 10px 8px; margin: 0 -8px; border: 0; border-bottom: 1px solid var(--border);
+    background: transparent; text-align: left; border-radius: var(--inner-r);
+    transition: background-color 120ms ease;
   }
-  .panel-head h2 { font-size: 14px; font-weight: 700; }
-  .counts { font-size: 13px; color: var(--muted); font-variant-numeric: tabular-nums; }
-  .item-list { list-style: none; padding: 0; }
-  .item {
-    padding: 14px 8px; margin: 0 -8px; border-bottom: 1px solid var(--border);
-    border-radius: var(--inner-r); transition: background-color 120ms ease;
-  }
-  .item:hover { background: var(--bg); }
-  .item:last-child { border-bottom: 0; }
-  .item-top { display: flex; align-items: baseline; justify-content: space-between; gap: 8px; }
-  .item-title { font-size: 14px; font-weight: 600; }
-  .rule-tag { font-size: 13px; color: var(--muted); font-variant-numeric: tabular-nums; white-space: nowrap; }
-  .item-desc { font-size: 13px; color: var(--muted); margin-top: 4px; }
-  .item-meta { font-size: 13px; color: var(--muted); margin-top: 4px; word-break: break-word; }
-  .item-meta code { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 12px; color: var(--ink); }
-  .item-actions { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 10px; }
-  .item-actions .btn { min-height: 32px; padding: 0 11px; font-size: 13px; }
-
-  .note-box { margin-top: 10px; display: none; }
-  .note-box.open { display: block; }
-  .note-box label { display: block; font-size: 13px; font-weight: 600; margin-bottom: 4px; }
-  .note-box textarea, .general-note textarea {
+  .summary-row:hover { background: var(--bg); }
+  .summary-row .row-title { font-weight: 600; font-size: 14px; }
+  .summary-row .row-note { font-size: 13px; color: var(--muted); margin-top: 2px; }
+  .badge { font-size: 12px; font-weight: 600; padding: 2px 8px; border-radius: 6px; white-space: nowrap; }
+  .badge.accepted { background: var(--accept-bg); color: var(--accept-ink); }
+  .badge.declined { background: var(--decline-bg); color: var(--decline-ink); }
+  .badge.pending { background: var(--subtle); color: var(--muted); }
+  .summary-actions { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 18px; }
+  .overall { margin-top: 16px; }
+  .overall label { display: block; font-size: 13px; font-weight: 600; margin-bottom: 6px; }
+  .overall textarea {
     width: 100%; min-height: 68px; padding: 8px 10px; resize: vertical;
-    border: 1px solid var(--border-strong); border-radius: var(--inner-r);
-    background: var(--surface); font-size: 14px; line-height: 1.45;
+    border: 1px solid var(--border-strong); border-radius: var(--inner-r); background: var(--surface);
   }
-  .general-note { margin-top: 16px; padding-top: 14px; border-top: 1px solid var(--border); }
-  .general-note label { display: block; font-size: 13px; font-weight: 600; margin-bottom: 6px; }
 </style>
 </head>
 <body>
 <div class="shell">
   <header class="topbar">
-    <div class="title-wrap">
-      <h1>Review UI changes</h1>
-      <p id="target-label"></p>
+    <div class="head-left">
+      <span class="step-counter" id="counter"></span>
+      <h1 class="change-title" id="title"></h1>
+      <span class="change-meta" id="meta"></span>
     </div>
-    <div class="top-actions">
-      <button type="button" class="btn" id="accept-rest">Accept remaining</button>
-      <button type="button" class="btn" id="download-btn">Download JSON</button>
-      <button type="button" class="btn${liveServer ? '' : ' primary'}" id="copy-btn">Copy feedback</button>${liveServer ? '\n      <button type="button" class="btn primary" id="finish-btn">Finish review</button>' : ''}
-    </div>
+    <div class="actions" id="top-actions"></div>
   </header>
 
-  <div id="status-banner" class="status-banner" role="alert"></div>
-
-  <div class="controls-bar">
-    <div class="seg" id="viewport-tabs" role="group" aria-label="Viewport"></div>
-    <div class="seg" id="mode-tabs" role="group" aria-label="Comparison view">
-      <button type="button" data-mode="sbs" aria-pressed="true">Side by side</button>
-      <button type="button" data-mode="slider" aria-pressed="false">Slider</button>
-      <button type="button" data-mode="load" aria-pressed="false">Load strip</button>
-    </div>
+  <div class="strip">
+    <div class="pills" id="pills" role="navigation" aria-label="Changes"></div>
+    <div class="view-controls" id="view-controls"></div>
   </div>
 
-  <div class="metrics" id="metrics-bar"></div>
+  <div class="note-bar" id="note-bar">
+    <textarea id="note-input" aria-label="Note for this change" placeholder="Note for this change"></textarea>
+  </div>
 
-  <main class="workspace">
-    <section class="viewer" id="viewer" aria-label="Before and after screenshots"></section>
-
-    <aside class="panel" aria-label="Changes to review">
-      <div class="panel-head">
-        <h2>Changes</h2>
-        <span class="counts" id="counts"></span>
-      </div>
-      <ul class="item-list" id="item-list"></ul>
-      <div class="general-note">
-        <label for="general-note">Overall notes</label>
-        <textarea id="general-note" placeholder="Any extra instructions for the next pass"></textarea>
-      </div>
-    </aside>
-  </main>
+  <div class="banner" id="banner" role="alert"></div>
+  <main id="stage"></main>
 </div>
 
 <script>
 const DATA = ${safeJson};
-const STORAGE_KEY = 'unslop-review:' + DATA.target + ':' + DATA.items.map((x) => x.id).join(',');
+const LIVE = ${liveServer ? 'true' : 'false'};
+const STORAGE_KEY = 'unslop-deck:' + DATA.target + ':' + DATA.changes.map((c) => c.id).join(',');
 
 const state = {
+  idx: 0, // DATA.changes.length means summary screen
   viewIdx: 0,
-  mode: 'sbs',
+  mode: 'focus', // focus | full | slider
   sliderPos: 50,
-  decisions: Object.fromEntries(DATA.items.map((item) => [item.id, { status: 'pending', note: '', noteOpen: false }])),
+  noteOpen: false,
+  decisions: Object.fromEntries(DATA.changes.map((c) => [c.id, { status: 'pending', note: '' }])),
   generalNote: '',
 };
 
 try {
   const saved = JSON.parse(localStorage.getItem(STORAGE_KEY) || 'null');
   if (saved) {
-    for (const item of DATA.items) {
-      if (saved.decisions?.[item.id]) {
-        state.decisions[item.id] = {
-          status: saved.decisions[item.id].status || 'pending',
-          note: saved.decisions[item.id].note || '',
-          noteOpen: Boolean(saved.decisions[item.id].note),
-        };
-      }
+    for (const c of DATA.changes) {
+      if (saved.decisions?.[c.id]) state.decisions[c.id] = { status: saved.decisions[c.id].status || 'pending', note: saved.decisions[c.id].note || '' };
     }
     state.generalNote = saved.generalNote || '';
   }
@@ -344,35 +311,33 @@ const persist = () => {
 };
 
 const esc = (s) => String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+const cropCache = new Map();
 
-function setBanner(kind, message) {
-  const el = document.getElementById('status-banner');
-  el.className = 'status-banner ' + kind;
-  el.textContent = message;
+function setBanner(kind, text) {
+  const el = document.getElementById('banner');
+  el.className = kind ? 'banner ' + kind : 'banner';
+  el.textContent = text || '';
 }
 
 function buildResult() {
-  const items = DATA.items.map((item) => {
-    const d = state.decisions[item.id];
-    return {
-      id: item.id,
-      rule: item.rule,
-      title: item.title,
-      files: item.files,
-      status: d.status,
-      note: d.note.trim(),
-    };
-  });
-  const summary = {
-    accepted: items.filter((i) => i.status === 'accepted').length,
-    rejected: items.filter((i) => i.status === 'rejected').length,
-    pending: items.filter((i) => i.status === 'pending').length,
-    withNotes: items.filter((i) => i.note).length,
-  };
+  const items = DATA.changes.map((c) => ({
+    id: c.id,
+    rule: c.rule,
+    title: c.title,
+    file: c.file,
+    commit: c.commit || undefined,
+    status: state.decisions[c.id].status,
+    note: state.decisions[c.id].note.trim(),
+  }));
   return {
     target: DATA.target,
     reviewedAt: new Date().toISOString(),
-    summary,
+    summary: {
+      accepted: items.filter((i) => i.status === 'accepted').length,
+      declined: items.filter((i) => i.status === 'declined').length,
+      pending: items.filter((i) => i.status === 'pending').length,
+      withNotes: items.filter((i) => i.note).length,
+    },
     items,
     generalNote: state.generalNote.trim(),
   };
@@ -381,176 +346,125 @@ function buildResult() {
 function formatMarkdown(res) {
   const lines = ['# UI Review Decisions', '', 'Target: ' + (res.target || 'current page')];
   const groups = [
-    ['Rejected (revert these)', res.items.filter((i) => i.status === 'rejected')],
+    ['Declined (revert these)', res.items.filter((i) => i.status === 'declined')],
     ['Accepted with notes (keep and adjust)', res.items.filter((i) => i.status === 'accepted' && i.note)],
-    ['Pending with notes', res.items.filter((i) => i.status === 'pending' && i.note)],
+    ['Undecided with notes', res.items.filter((i) => i.status === 'pending' && i.note)],
     ['Accepted', res.items.filter((i) => i.status === 'accepted' && !i.note)],
-    ['Not decided yet', res.items.filter((i) => i.status === 'pending' && !i.note)],
+    ['Undecided', res.items.filter((i) => i.status === 'pending' && !i.note)],
   ];
   for (const [heading, list] of groups) {
     if (!list.length) continue;
     lines.push('', '## ' + heading);
     for (const i of list) {
       const prefix = i.rule ? '#' + i.rule + ' ' : '';
-      const files = i.files.length ? ' (' + i.files.join(', ') + ')' : '';
-      lines.push('- ' + prefix + i.title + files + (i.note ? ': ' + i.note : ''));
+      const file = i.file ? ' (' + i.file + ')' : '';
+      lines.push('- ' + prefix + i.title + file + (i.note ? ': ' + i.note : ''));
     }
   }
   if (res.generalNote) lines.push('', '## Overall notes', res.generalNote);
   return lines.join('\\n') + '\\n';
 }
 
-function renderViewports() {
-  const wrap = document.getElementById('viewport-tabs');
-  wrap.innerHTML = DATA.views.map((v, i) =>
-    '<button type="button" data-idx="' + i + '" aria-pressed="' + (i === state.viewIdx) + '">' + esc(v.label) + '</button>'
-  ).join('');
-  wrap.querySelectorAll('button').forEach((b) => {
-    b.onclick = () => { state.viewIdx = Number(b.dataset.idx); renderViewports(); renderMetrics(); renderViewer(); };
+function loadImg(src) {
+  return new Promise((ok, fail) => {
+    const img = new Image();
+    img.onload = () => ok(img);
+    img.onerror = fail;
+    img.src = src;
   });
 }
 
-function renderMetrics() {
-  const v = DATA.views[state.viewIdx];
-  const bar = document.getElementById('metrics-bar');
-  if (!v) { bar.innerHTML = ''; return; }
-  const rows = [
-    ['Measured findings', v.metrics.measuredFindings],
-    ['Words', v.metrics.words],
-    ['Controls', v.metrics.controls],
-    ['Font sizes', v.metrics.fontSizes],
-    ['Layout shift', v.metrics.layoutShift],
-  ];
-  bar.innerHTML = rows.map(([k, [a, b]]) =>
-    '<div class="metric"><span class="k">' + esc(k) + '</span><span class="v">' + esc(a ?? '-') + ' -> ' + esc(b ?? '-') + '</span></div>'
-  ).join('');
+async function stitchCanvas(srcs) {
+  const imgs = await Promise.all(srcs.map(loadImg));
+  const w = Math.max(...imgs.map((i) => i.naturalWidth));
+  const h = imgs.reduce((s, i) => s + i.naturalHeight, 0);
+  const c = document.createElement('canvas');
+  c.width = w; c.height = h;
+  const ctx = c.getContext('2d', { willReadFrequently: true });
+  let y = 0;
+  for (const i of imgs) { ctx.drawImage(i, 0, y); y += i.naturalHeight; }
+  return c;
 }
 
-function imgStack(srcs, altPrefix) {
-  if (!srcs.length) return '<div class="empty-note">No screenshot available</div>';
-  return '<div class="shot-stack">' + srcs.map((src, i) => '<img src="' + src + '" alt="' + esc(altPrefix) + ' ' + (i + 1) + '">').join('') + '</div>';
-}
+async function computeFocusedPair(cacheKey, beforeSrcs, afterSrcs) {
+  if (cropCache.has(cacheKey)) return cropCache.get(cacheKey);
+  if (!beforeSrcs.length || !afterSrcs.length) return null;
+  const [bc, ac] = await Promise.all([stitchCanvas(beforeSrcs), stitchCanvas(afterSrcs)]);
+  const w = Math.min(bc.width, ac.width);
+  const minH = Math.min(bc.height, ac.height);
+  const maxH = Math.max(bc.height, ac.height);
+  const bd = bc.getContext('2d').getImageData(0, 0, w, minH).data;
+  const ad = ac.getContext('2d').getImageData(0, 0, w, minH).data;
 
-function renderViewer() {
-  const v = DATA.views[state.viewIdx];
-  const el = document.getElementById('viewer');
-  if (!v) { el.innerHTML = '<div class="empty-note">No views found in report.json.</div>'; return; }
-  if (state.mode === 'sbs') {
-    el.innerHTML =
-      '<div class="sbs-grid">' +
-        '<div class="shot-col"><h2>Before</h2><div class="shot-frame">' + imgStack(v.beforeClean, 'Before screenshot') + '</div></div>' +
-        '<div class="shot-col"><h2>After</h2><div class="shot-frame">' + imgStack(v.afterClean, 'After screenshot') + '</div></div>' +
-      '</div>';
-  } else if (state.mode === 'slider') {
-    el.innerHTML =
-      '<div class="slider-wrap" id="slider-wrap" style="--pos:' + state.sliderPos + '%">' +
-        '<div class="slider-before">' + imgStack(v.beforeClean, 'Before screenshot') + '</div>' +
-        '<div class="slider-after">' + imgStack(v.afterClean, 'After screenshot') + '</div>' +
-        '<span class="slider-tag left">After</span><span class="slider-tag right">Before</span>' +
-        '<div class="slider-line"></div><div class="slider-knob" aria-hidden="true">||</div>' +
-        '<input class="slider-range" type="range" min="0" max="100" value="' + state.sliderPos + '" aria-label="Reveal after screenshot">' +
-      '</div>';
-    const range = el.querySelector('.slider-range');
-    const wrap = el.querySelector('#slider-wrap');
-    range.oninput = () => { state.sliderPos = Number(range.value); wrap.style.setProperty('--pos', state.sliderPos + '%'); };
-  } else {
-    el.innerHTML =
-      '<div class="load-stack">' +
-        '<div class="shot-col"><h2>Before loading strip</h2><div class="shot-frame">' + imgStack(v.beforeLoad, 'Before load strip') + '</div></div>' +
-        '<div class="shot-col"><h2>After loading strip</h2><div class="shot-frame">' + imgStack(v.afterLoad, 'After load strip') + '</div></div>' +
-      '</div>';
+  let top = maxH, bottom = 0;
+  for (let y = 0; y < minH; y += 4) {
+    const row = y * w * 4;
+    for (let x = 0; x < w; x += 4) {
+      const i = row + x * 4;
+      const diff = Math.abs(bd[i] - ad[i]) + Math.abs(bd[i + 1] - ad[i + 1]) + Math.abs(bd[i + 2] - ad[i + 2]);
+      if (diff > 28) {
+        if (y < top) top = y;
+        if (y > bottom) bottom = y;
+        break;
+      }
+    }
   }
-}
-
-function renderCounts() {
-  const s = buildResult().summary;
-  const parts = [s.accepted + ' accepted', s.rejected + ' rejected'];
-  if (s.withNotes) parts.push(s.withNotes + ' notes');
-  if (s.pending) parts.push(s.pending + ' left');
-  document.getElementById('counts').textContent = parts.join(', ');
-}
-
-function renderItems() {
-  const list = document.getElementById('item-list');
-  list.innerHTML = DATA.items.map((item) => {
-    const d = state.decisions[item.id];
-    const filesHtml = item.files.length ? '<p class="item-meta">Files: ' + item.files.map((f) => '<code>' + esc(f) + '</code>').join(', ') + '</p>' : '';
-    const deletedHtml = item.deleted.length ? '<p class="item-meta">Deleted: ' + esc(item.deleted.join('; ')) + '</p>' : '';
-    const noteLabel = d.note.trim() ? 'Note (1)' : 'Note';
-    return (
-      '<li class="item" data-id="' + esc(item.id) + '">' +
-        '<div class="item-top">' +
-          '<span class="item-title">' + esc(item.title) + '</span>' +
-          (item.rule ? '<span class="rule-tag">#' + item.rule + '</span>' : '') +
-        '</div>' +
-        (item.summary ? '<p class="item-desc">' + esc(item.summary) + '</p>' : '') +
-        filesHtml + deletedHtml +
-        '<div class="item-actions">' +
-          '<button type="button" class="btn accept-btn" data-act="accepted" aria-pressed="' + (d.status === 'accepted') + '">Accept</button>' +
-          '<button type="button" class="btn reject-btn" data-act="rejected" aria-pressed="' + (d.status === 'rejected') + '">Reject</button>' +
-          '<button type="button" class="btn note-btn" data-act="note" aria-pressed="' + (d.noteOpen || Boolean(d.note.trim())) + '">' + noteLabel + '</button>' +
-        '</div>' +
-        '<div class="note-box ' + (d.noteOpen || d.note.trim() ? 'open' : '') + '">' +
-          '<label for="note-' + esc(item.id) + '">Note for this change</label>' +
-          '<textarea id="note-' + esc(item.id) + '" placeholder="Describe what to keep, change, or revert">' + esc(d.note) + '</textarea>' +
-        '</div>' +
-      '</li>'
-    );
-  }).join('');
-
-  list.querySelectorAll('.item').forEach((row) => {
-    const id = row.dataset.id;
-    const d = state.decisions[id];
-    row.querySelectorAll('button[data-act]').forEach((btn) => {
-      btn.onclick = () => {
-        const act = btn.dataset.act;
-        if (act === 'note') {
-          d.noteOpen = !d.noteOpen;
-          renderItems();
-          if (d.noteOpen) document.getElementById('note-' + id)?.focus();
-          return;
-        }
-        d.status = d.status === act ? 'pending' : act;
-        persist();
-        renderItems();
-        renderCounts();
-      };
-    });
-    const ta = row.querySelector('textarea');
-    ta.oninput = () => {
-      d.note = ta.value;
-      d.noteOpen = true;
-      const nb = row.querySelector('.note-btn');
-      nb.textContent = d.note.trim() ? 'Note (1)' : 'Note';
-      nb.setAttribute('aria-pressed', 'true');
-      persist();
-      renderCounts();
-    };
-  });
-}
-
-document.getElementById('target-label').textContent = DATA.target || 'Local capture';
-document.getElementById('general-note').value = state.generalNote;
-document.getElementById('general-note').oninput = (e) => { state.generalNote = e.target.value; persist(); };
-
-document.querySelectorAll('#mode-tabs button').forEach((b) => {
-  b.onclick = () => {
-    state.mode = b.dataset.mode;
-    document.querySelectorAll('#mode-tabs button').forEach((x) => x.setAttribute('aria-pressed', String(x === b)));
-    renderViewer();
+  if (bc.height !== ac.height) {
+    if (minH < top) top = minH;
+    bottom = maxH;
+  }
+  if (top >= bottom || (bottom - top) > maxH * 0.78) {
+    cropCache.set(cacheKey, null);
+    return null;
+  }
+  const pad = 120;
+  let y0 = Math.max(0, top - pad);
+  let y1 = Math.min(maxH, bottom + pad);
+  if (y1 - y0 < 360) {
+    const need = 360 - (y1 - y0);
+    y0 = Math.max(0, y0 - Math.floor(need / 2));
+    y1 = Math.min(maxH, y0 + 360);
+  }
+  const crop = (srcCanvas) => {
+    const h = Math.max(1, Math.min(y1, srcCanvas.height) - y0);
+    const out = document.createElement('canvas');
+    out.width = srcCanvas.width;
+    out.height = h;
+    out.getContext('2d').drawImage(srcCanvas, 0, y0, srcCanvas.width, h, 0, 0, srcCanvas.width, h);
+    return out.toDataURL('image/png');
   };
-});
+  const pair = { before: [crop(bc)], after: [crop(ac)] };
+  cropCache.set(cacheKey, pair);
+  return pair;
+}
 
-document.getElementById('accept-rest').onclick = () => {
-  for (const d of Object.values(state.decisions)) if (d.status === 'pending') d.status = 'accepted';
+function imgStack(srcs, alt) {
+  if (!srcs.length) return '<div class="empty">No screenshot</div>';
+  return '<div class="stack">' + srcs.map((s, i) => '<img src="' + s + '" alt="' + esc(alt) + ' ' + (i + 1) + '">').join('') + '</div>';
+}
+
+function decide(status) {
+  const c = DATA.changes[state.idx];
+  if (!c) return;
+  const d = state.decisions[c.id];
+  d.status = d.status === status ? 'pending' : status;
   persist();
-  renderItems();
-  renderCounts();
-};
+  if (d.status !== 'pending') {
+    state.noteOpen = false;
+    state.idx = Math.min(DATA.changes.length, state.idx + 1);
+  }
+  render();
+}
 
-document.getElementById('copy-btn').onclick = async () => {
+function goTo(i) {
+  state.idx = Math.max(0, Math.min(DATA.changes.length, i));
+  const c = DATA.changes[state.idx];
+  state.noteOpen = Boolean(c && state.decisions[c.id].note.trim());
+  render();
+}
+
+async function copyFeedback(btn) {
   const md = formatMarkdown(buildResult());
-  const btn = document.getElementById('copy-btn');
   try {
     await navigator.clipboard.writeText(md);
   } catch {
@@ -561,37 +475,210 @@ document.getElementById('copy-btn').onclick = async () => {
     document.execCommand('copy');
     ta.remove();
   }
+  const prev = btn.textContent;
   btn.textContent = 'Copied';
-  setTimeout(() => { btn.textContent = 'Copy feedback'; }, 1500);
-};
+  setTimeout(() => { btn.textContent = prev; }, 1400);
+}
 
-document.getElementById('download-btn').onclick = () => {
+function downloadJson() {
   const blob = new Blob([JSON.stringify(buildResult(), null, 2) + '\\n'], { type: 'application/json' });
   const a = document.createElement('a');
   a.href = URL.createObjectURL(blob);
   a.download = 'review-decisions.json';
   a.click();
   URL.revokeObjectURL(a.href);
-};
+}
 
-const finishBtn = document.getElementById('finish-btn');
-if (finishBtn) finishBtn.onclick = async () => {
+async function submitReview(btn) {
   const res = buildResult();
   try {
     const r = await fetch('/submit', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(res) });
     if (!r.ok) throw new Error('HTTP ' + r.status);
-    setBanner('ok', 'Review saved to review-decisions.json. You can close this tab and return to your agent.');
-    finishBtn.disabled = true;
+    setBanner('ok', 'Saved review-decisions.json. You can close this tab and return to your agent.');
+    btn.disabled = true;
   } catch {
     setBanner('err', 'Could not reach the local review server. Use Copy feedback and paste it into your agent.');
   }
-};
+}
 
-renderViewports();
-renderMetrics();
-renderViewer();
-renderItems();
-renderCounts();
+function renderPills() {
+  const wrap = document.getElementById('pills');
+  const stepPills = DATA.changes.map((c, i) => {
+    const d = state.decisions[c.id];
+    const cls = ['pill', d.status !== 'pending' ? d.status : '', i === state.idx ? 'current' : '', d.note.trim() ? 'has-note' : ''].filter(Boolean).join(' ');
+    return '<button type="button" class="' + cls + '" data-i="' + i + '" title="' + esc(c.title) + '">' + (i + 1) + '</button>';
+  }).join('');
+  const sumCls = ['pill', state.idx === DATA.changes.length ? 'current' : ''].filter(Boolean).join(' ');
+  wrap.innerHTML = stepPills + '<button type="button" class="' + sumCls + '" data-i="' + DATA.changes.length + '">Summary</button>';
+  wrap.querySelectorAll('button').forEach((b) => { b.onclick = () => goTo(Number(b.dataset.i)); });
+}
+
+function renderSummary() {
+  const res = buildResult();
+  document.getElementById('counter').textContent = 'Summary';
+  document.getElementById('title').textContent = 'Finish review';
+  document.getElementById('meta').textContent = DATA.target || '';
+  document.getElementById('view-controls').innerHTML = '';
+  document.getElementById('note-bar').className = 'note-bar';
+
+  const top = document.getElementById('top-actions');
+  top.innerHTML =
+    '<button type="button" class="btn" id="accept-rest">Accept remaining</button>' +
+    '<button type="button" class="btn" id="dl-btn">Download JSON</button>' +
+    '<button type="button" class="btn' + (LIVE ? '' : ' primary') + '" id="copy-btn">Copy feedback</button>' +
+    (LIVE ? '<button type="button" class="btn primary" id="finish-btn">Finish review</button>' : '');
+
+  top.querySelector('#accept-rest').onclick = () => {
+    for (const d of Object.values(state.decisions)) if (d.status === 'pending') d.status = 'accepted';
+    persist();
+    render();
+  };
+  top.querySelector('#dl-btn').onclick = downloadJson;
+  top.querySelector('#copy-btn').onclick = (e) => copyFeedback(e.currentTarget);
+  const fBtn = top.querySelector('#finish-btn');
+  if (fBtn) fBtn.onclick = () => submitReview(fBtn);
+
+  const s = res.summary;
+  const rows = res.items.map((item, i) => {
+    const label = item.status === 'accepted' ? 'Accepted' : item.status === 'declined' ? 'Declined' : 'Undecided';
+    return (
+      '<li><button type="button" class="summary-row" data-i="' + i + '">' +
+        '<div><div class="row-title">' + (i + 1) + '. ' + esc(item.title) + '</div>' +
+        (item.note ? '<div class="row-note">' + esc(item.note) + '</div>' : '') + '</div>' +
+        '<span class="badge ' + item.status + '">' + label + '</span>' +
+      '</button></li>'
+    );
+  }).join('');
+
+  const stage = document.getElementById('stage');
+  stage.innerHTML =
+    '<div class="summary-card">' +
+      '<p class="summary-counts">' + s.accepted + ' accepted, ' + s.declined + ' declined' + (s.pending ? ', ' + s.pending + ' undecided' : '') + (s.withNotes ? ', ' + s.withNotes + ' notes' : '') + '</p>' +
+      '<ul class="summary-list">' + rows + '</ul>' +
+      '<div class="overall"><label for="overall-note">Overall notes</label>' +
+      '<textarea id="overall-note" placeholder="Optional note for the agent">' + esc(state.generalNote) + '</textarea></div>' +
+    '</div>';
+
+  stage.querySelectorAll('.summary-row').forEach((b) => { b.onclick = () => goTo(Number(b.dataset.i)); });
+  stage.querySelector('#overall-note').oninput = (e) => { state.generalNote = e.target.value; persist(); };
+}
+
+async function renderStage() {
+  const c = DATA.changes[state.idx];
+  const stage = document.getElementById('stage');
+  const v = c.views[state.viewIdx] || c.views[0];
+  if (!v) { stage.innerHTML = '<div class="viewer"><div class="empty">No screenshots for this change.</div></div>'; return; }
+
+  let beforeSrcs = v.before, afterSrcs = v.after;
+  if (state.mode === 'focus') {
+    const key = c.id + ':' + v.viewport;
+    const focused = await computeFocusedPair(key, v.before, v.after);
+    if (focused) { beforeSrcs = focused.before; afterSrcs = focused.after; }
+  }
+  // Guard against rapid navigation while async crop resolved.
+  if (DATA.changes[state.idx]?.id !== c.id) return;
+
+  if (state.mode === 'slider') {
+    stage.innerHTML =
+      '<div class="viewer"><div class="slider-wrap" id="slider-wrap" style="--pos:' + state.sliderPos + '%">' +
+        '<div>' + imgStack(beforeSrcs, 'Before') + '</div>' +
+        '<div class="slider-after">' + imgStack(afterSrcs, 'After') + '</div>' +
+        '<span class="slider-tag left">After</span><span class="slider-tag right">Before</span>' +
+        '<div class="slider-line"></div><div class="slider-knob" aria-hidden="true">||</div>' +
+        '<input class="slider-range" type="range" min="0" max="100" value="' + state.sliderPos + '" aria-label="Reveal after screenshot">' +
+      '</div></div>';
+    const range = stage.querySelector('.slider-range');
+    const wrap = stage.querySelector('#slider-wrap');
+    range.oninput = () => { state.sliderPos = Number(range.value); wrap.style.setProperty('--pos', state.sliderPos + '%'); };
+    return;
+  }
+
+  stage.innerHTML =
+    '<div class="viewer"><div class="sbs">' +
+      '<div><div class="col-head">Before</div><div class="frame">' + imgStack(beforeSrcs, 'Before') + '</div></div>' +
+      '<div><div class="col-head">After</div><div class="frame">' + imgStack(afterSrcs, 'After') + '</div></div>' +
+    '</div></div>';
+}
+
+function render() {
+  renderPills();
+  if (state.idx >= DATA.changes.length) { renderSummary(); return; }
+
+  const c = DATA.changes[state.idx];
+  const d = state.decisions[c.id];
+  if (state.viewIdx >= c.views.length) state.viewIdx = 0;
+
+  document.getElementById('counter').textContent = (state.idx + 1) + ' / ' + DATA.changes.length;
+  document.getElementById('title').textContent = c.title;
+  const metaParts = [];
+  if (c.rule) metaParts.push('#' + c.rule);
+  if (c.file) metaParts.push('<code>' + esc(c.file) + '</code>');
+  document.getElementById('meta').innerHTML = metaParts.join(' · ');
+
+  const top = document.getElementById('top-actions');
+  top.innerHTML =
+    '<button type="button" class="btn accept" id="accept-btn" aria-pressed="' + (d.status === 'accepted') + '">Accept <span class="kbd">A</span></button>' +
+    '<button type="button" class="btn decline" id="decline-btn" aria-pressed="' + (d.status === 'declined') + '">Decline <span class="kbd">D</span></button>' +
+    '<button type="button" class="btn note" id="note-btn" aria-pressed="' + (state.noteOpen || Boolean(d.note.trim())) + '">' + (d.note.trim() ? 'Note (1)' : 'Note') + ' <span class="kbd">N</span></button>' +
+    '<button type="button" class="btn primary" id="done-btn">Finish</button>';
+
+  top.querySelector('#accept-btn').onclick = () => decide('accepted');
+  top.querySelector('#decline-btn').onclick = () => decide('declined');
+  top.querySelector('#note-btn').onclick = () => {
+    state.noteOpen = !state.noteOpen;
+    render();
+    if (state.noteOpen) document.getElementById('note-input').focus();
+  };
+  top.querySelector('#done-btn').onclick = () => goTo(DATA.changes.length);
+
+  const noteBar = document.getElementById('note-bar');
+  const noteInput = document.getElementById('note-input');
+  noteBar.className = 'note-bar' + (state.noteOpen || d.note.trim() ? ' open' : '');
+  if (noteInput.value !== d.note) noteInput.value = d.note;
+  noteInput.oninput = () => {
+    d.note = noteInput.value;
+    state.noteOpen = true;
+    persist();
+    renderPills();
+    const nb = document.getElementById('note-btn');
+    if (nb) nb.innerHTML = (d.note.trim() ? 'Note (1)' : 'Note') + ' <span class="kbd">N</span>';
+  };
+
+  const vc = document.getElementById('view-controls');
+  const vpButtons = c.views.length > 1
+    ? '<div class="seg" role="group" aria-label="Viewport">' + c.views.map((v, i) => '<button type="button" data-v="' + i + '" aria-pressed="' + (i === state.viewIdx) + '">' + esc(v.label) + '</button>').join('') + '</div>'
+    : '';
+  vc.innerHTML =
+    vpButtons +
+    '<div class="seg" role="group" aria-label="View">' +
+      '<button type="button" data-m="focus" aria-pressed="' + (state.mode === 'focus') + '">Focused</button>' +
+      '<button type="button" data-m="full" aria-pressed="' + (state.mode === 'full') + '">Full page</button>' +
+      '<button type="button" data-m="slider" aria-pressed="' + (state.mode === 'slider') + '">Slider</button>' +
+    '</div>';
+  vc.querySelectorAll('[data-v]').forEach((b) => { b.onclick = () => { state.viewIdx = Number(b.dataset.v); render(); }; });
+  vc.querySelectorAll('[data-m]').forEach((b) => { b.onclick = () => { state.mode = b.dataset.m; render(); }; });
+
+  renderStage();
+}
+
+document.addEventListener('keydown', (e) => {
+  if (e.metaKey || e.ctrlKey || e.altKey) return;
+  if (['TEXTAREA', 'INPUT'].includes(document.activeElement?.tagName)) return;
+  if (e.key === 'ArrowLeft') { e.preventDefault(); goTo(state.idx - 1); }
+  else if (e.key === 'ArrowRight') { e.preventDefault(); goTo(state.idx + 1); }
+  else if (state.idx < DATA.changes.length) {
+    if (e.key.toLowerCase() === 'a') { e.preventDefault(); decide('accepted'); }
+    else if (e.key.toLowerCase() === 'd') { e.preventDefault(); decide('declined'); }
+    else if (e.key.toLowerCase() === 'n') {
+      e.preventDefault();
+      state.noteOpen = true;
+      render();
+      document.getElementById('note-input').focus();
+    }
+  }
+});
+
+render();
 </script>
 </body>
 </html>
@@ -601,19 +688,19 @@ renderCounts();
 export function formatDecisionsMarkdown(res) {
   const lines = ['# UI Review Decisions', '', `Target: ${res.target || 'current page'}`];
   const groups = [
-    ['Rejected (revert these)', res.items.filter((i) => i.status === 'rejected')],
+    ['Declined (revert these)', res.items.filter((i) => i.status === 'declined')],
     ['Accepted with notes (keep and adjust)', res.items.filter((i) => i.status === 'accepted' && i.note)],
-    ['Pending with notes', res.items.filter((i) => i.status === 'pending' && i.note)],
+    ['Undecided with notes', res.items.filter((i) => i.status === 'pending' && i.note)],
     ['Accepted', res.items.filter((i) => i.status === 'accepted' && !i.note)],
-    ['Not decided yet', res.items.filter((i) => i.status === 'pending' && !i.note)],
+    ['Undecided', res.items.filter((i) => i.status === 'pending' && !i.note)],
   ];
   for (const [heading, list] of groups) {
     if (!list.length) continue;
     lines.push('', `## ${heading}`);
     for (const i of list) {
       const prefix = i.rule ? `#${i.rule} ` : '';
-      const files = i.files?.length ? ` (${i.files.join(', ')})` : '';
-      lines.push(`- ${prefix}${i.title}${files}${i.note ? `: ${i.note}` : ''}`);
+      const file = i.file ? ` (${i.file})` : '';
+      lines.push(`- ${prefix}${i.title}${file}${i.note ? `: ${i.note}` : ''}`);
     }
   }
   if (res.generalNote) lines.push('', '## Overall notes', res.generalNote);
@@ -631,18 +718,13 @@ function openUrl(url) {
   } catch {}
 }
 
-export async function review(beforeDir, afterDir, opt = {}, rules = {}) {
-  const bDir = resolve(beforeDir), aDir = resolve(afterDir);
-  const beforeReport = readJson(join(bDir, 'report.json'));
-  const afterReport = readJson(join(aDir, 'report.json'));
-  const items = buildItems(beforeReport, afterReport, opt.changes, rules);
-  const payload = buildPayload(bDir, aDir, beforeReport, afterReport, items);
-
-  const htmlFile = resolve(opt.out || join(aDir, 'review.html'));
-  const decisionsFile = join(aDir, 'review-decisions.json');
+export async function review(firstArg, secondArg, opt = {}, rules = {}) {
+  const { target, changes, outDir } = loadManifest(firstArg, secondArg, opt, rules);
+  const payload = { target, generatedAt: new Date().toISOString(), changes };
+  const htmlFile = resolve(opt.out || join(outDir, 'review.html'));
+  const decisionsFile = join(outDir, 'review-decisions.json');
   mkdirSync(dirname(htmlFile), { recursive: true });
 
-  // Always write a standalone static copy so opening review.html later still works.
   writeFileSync(htmlFile, renderHtml(payload, false));
   if (opt.static) return { htmlFile, decisionsFile, staticOnly: true };
 
@@ -677,9 +759,9 @@ export async function review(beforeDir, afterDir, opt = {}, rules = {}) {
     const port = opt.port ? Number(opt.port) : 0;
     server.listen(port, '127.0.0.1', () => {
       const url = `http://127.0.0.1:${server.address().port}`;
-      console.log(`Review page ready: ${url}`);
+      console.log(`Review page ready: ${url} (${changes.length} change${changes.length === 1 ? '' : 's'})`);
       console.log(`Standalone HTML:   ${htmlFile}`);
-      console.log('Click Accept, Reject, or Note on each change, then press Finish review...');
+      console.log('Review each change (Accept / Decline / Note), then press Finish review...');
       if (!opt['no-open']) openUrl(url);
     });
   });

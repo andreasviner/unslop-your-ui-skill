@@ -17,7 +17,7 @@ Forty rules for removing AI-generated UI habits, run as a loop: **screenshot, ju
 ## Modes
 
 - **`unslop`** *(default)*: Run steps 1 to 5.
-- **`unslop review`**: Run steps 1 to 5, then step 6 to open a local before/after review website where the user clicks Accept, Reject, or adds Notes per change before you revert rejected items and apply notes.
+- **`unslop review`**: Apply **one visual change at a time**, capture a before/after screenshot for each single change, open the local review page so the user can Accept, Decline, or add a Note to each change one by one, then revert declined items and apply notes (step 6).
 - **`unslop audit`**: Run steps 1 to 3, report findings, edit nothing.
 - **`unslop build`**: Read [references/real-app-patterns.md](references/real-app-patterns.md), build with the 40 rules in mind, then run steps 2 to 5.
 
@@ -146,21 +146,29 @@ node <skill>/scripts/unslop.mjs compare .unslop/before .unslop/after
 
 **Keep the report short:** 1-sentence summary, compare image path, fixes by rule + file, **deleted items list**, intentional keeps with reasons, and open questions. Add `.unslop/` to `.gitignore` if missing; do not commit it.
 
-### 6. Interactive review page (`unslop review` mode)
-When the user wants to review changes visually and choose what to keep:
-1. Write `.unslop/changes.json` with one entry per change made (covering both measured and subjective rules):
-   ```json
-   [
-     { "id": "c1", "rule": 1, "title": "Removed colored left borders", "summary": "Dropped rainbow accents on order rows.", "files": ["src/Orders.tsx"], "deleted": ["left accent bar classes"] }
-   ]
-   ```
-2. Launch the local before/after review page:
+### 6. One-change-at-a-time review (`unslop review` mode)
+Never bundle 20 edits into one before/after image. Make **one isolated visual change per card** so the user sees immediately what changed:
+1. Take the baseline screenshot into `.unslop/s00` (step 2).
+2. For each individual visual fix (one rule / one clear change at a time):
+   - Apply only that single fix in source.
+   - Capture the updated page into `.unslop/s01`, `.unslop/s02`, ... using `--delay 0 --viewport 1440x900` for fast static captures (include `390x844` or `--delay 900` when the change affects mobile or loading).
+   - Record an entry in `.unslop/review.json` where `before` is the previous step folder and `after` is the new step folder. Keep `title` to **3 to 7 plain words** (no paragraphs or multi-sentence summaries):
+     ```json
+     {
+       "target": "http://localhost:3000",
+       "changes": [
+         { "id": "1", "rule": 14, "title": "Remove eyebrow label", "file": "src/Hero.tsx", "before": "s00", "after": "s01" },
+         { "id": "2", "rule": 1, "title": "Remove colored left borders", "file": "src/Orders.tsx", "before": "s01", "after": "s02" }
+       ]
+     }
+     ```
+   - Track how to revert each single change cleanly (e.g., separate local commits or saved diffs per step).
+3. Launch the review deck:
    ```bash
-   node <skill>/scripts/unslop.mjs review .unslop/before .unslop/after --changes .unslop/changes.json
+   node <skill>/scripts/unslop.mjs review .unslop/review.json
    ```
-   This writes a standalone `.unslop/after/review.html` (side-by-side, slider, load strip, desktop/mobile switch, plus Accept, Reject, and Note controls) and opens it on `127.0.0.1`. Pass `--static` if no local browser can connect; the user can still click **Copy feedback** and paste it back.
-3. Wait for the user to click **Finish review** (which saves `.unslop/after/review-decisions.json` and prints the summary).
-4. Keep every **Accepted** item, cleanly revert every **Rejected** item, apply every **Note**, and run a final `scan` to confirm the result.
+   The page shows **one change at a time** (auto-cropped to the exact changed region, with `Focused` / `Full page` / `Slider` toggles, minimal text, and `Accept` / `Decline` / `Note` controls + `A`/`D`/`N` shortcuts). Pass `--static` if no local browser can connect.
+4. When the user finishes, read `.unslop/review-decisions.json`, keep **Accepted** items, cleanly revert every **Declined** item, apply every **Note**, and run a final desktop + mobile `scan` to verify.
 
 ## What Stays
 

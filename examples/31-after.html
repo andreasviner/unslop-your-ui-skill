@@ -1,0 +1,20 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width">
+<title>Library</title>
+<link rel="stylesheet" href="style.css">
+<style>body { padding: 0; background: #fff } nav { display: flex; gap: 20px; padding: 16px; border-bottom: 1px solid #e4e6e9 } nav a { color: inherit }
+  main { max-width: 720px; padding: 24px 16px; border-radius: 0 } h1 { margin-bottom: 12px } .primary { margin-top: 16px }</style>
+<nav><a href="?">Loans</a><a href="?p=holds">Holds</a><a href="?p=account">Account</a></nav>
+<main></main>
+<script>
+  const data = {
+    loans: ["Loans", [["The Salt Road", "Due 6:00 PM"], ["Winter Bees", "Due 7:30 PM"], ["Small Harbors", "Due 8:00 PM"]], "Renew loans"],
+    holds: ["Holds", [["Paper Birds", "Ready 6:00 PM"], ["North by Rail", "Ready 7:15 PM"], ["Clay", "Ready 9:00 AM"]], "Add hold"],
+    account: ["Account", [["Name", "Ada Berg"], ["Card", "Ends 4417"], ["Branch", "Harbor Street"]], "Edit account"],
+  };
+  const name = new URLSearchParams(location.search).get("p") || "loans", [title, rows, action] = data[name], main = document.querySelector("main");
+  main.classList.add(name);
+  main.innerHTML = `<h1>${title}</h1><ul>${rows.map(([a, b]) => `<li class="row"><h2>${a}</h2><span class="muted">${b}</span></li>`).join("")}</ul><button class="primary">${action}</button>`;
+</script>

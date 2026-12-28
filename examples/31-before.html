@@ -1,0 +1,22 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width">
+<title>Library</title>
+<link rel="stylesheet" href="style.css">
+<style>body { padding: 0; background: #fff } nav { display: flex; gap: 20px; padding: 16px; border-bottom: 1px solid #e4e6e9 } nav a { color: inherit }
+  main { max-width: 720px; padding: 24px 16px; border-radius: 0 } h1 { margin-bottom: 12px } .primary { margin-top: 16px }
+  .loans h1 { font-size: 20px; text-align: center; padding-top: 10px } .loans h2 { font-size: 14px } .loans .primary { border-radius: 20px }
+  .account h1 { font-size: 30px } .account h2 { font-size: 18px } .account .primary { border-radius: 2px; min-height: 48px }</style>
+<nav><a href="?">Loans</a><a href="?p=holds">Holds</a><a href="?p=account">Account</a></nav>
+<main></main>
+<script>
+  const data = {
+    loans: ["Loans", [["The Salt Road", "Due 18:00"], ["Winter Bees", "Due 19:30"], ["Small Harbors", "Due 20:00"]], "Renew All"],
+    holds: ["Holds", [["Paper Birds", "Ready 6:00 PM"], ["North by Rail", "Ready 7:15 PM"], ["Clay", "Ready 9:00 AM"]], "Add hold"],
+    account: ["My Account", [["Name", "Ada Berg"], ["Card", "Ends 4417"], ["Branch", "Harbor Street"]], "Edit"],
+  };
+  const name = new URLSearchParams(location.search).get("p") || "loans", [title, rows, action] = data[name], main = document.querySelector("main");
+  main.classList.add(name);
+  main.innerHTML = `<h1>${title}</h1><ul>${rows.map(([a, b]) => `<li class="row"><h2>${a}</h2><span class="muted">${b}</span></li>`).join("")}</ul><button class="primary">${action}</button>`;
+</script>

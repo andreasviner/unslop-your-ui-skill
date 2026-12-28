@@ -1,0 +1,17 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width">
+<title>Map museum</title>
+<link rel="stylesheet" href="style.css">
+<style>.hero { min-height: 1000px } .hero p { margin: 8px 0 16px } section { margin-bottom: 32px }
+  .reveal { opacity: 0; transform: translateY(32px); transition: opacity .7s, transform .7s } .reveal.in { opacity: 1; transform: none }</style>
+<main>
+  <section class="hero"><h1>Old maps of the coast</h1><p>Open every day but Monday.</p><button class="primary">Buy tickets</button></section>
+  <section class="reveal"><h2>This month</h2><ul><li class="row"><span>Lighthouses</span><span class="muted">Room 1</span></li><li class="row"><span>Harbor plans</span><span class="muted">Room 2</span></li><li class="row"><span>Lost islands</span><span class="muted">Room 4</span></li></ul></section>
+  <section class="reveal"><h2>Tickets</h2><ul><li class="row"><span>Adults</span><span class="muted">€12</span></li><li class="row"><span>Under 18</span><span class="muted">€7</span></li></ul></section>
+</main>
+<script>
+  const seen = new IntersectionObserver((entries) => entries.forEach((e) => e.isIntersecting && e.target.classList.add("in")));
+  document.querySelectorAll(".reveal").forEach((el) => seen.observe(el));
+</script>

@@ -1,0 +1,26 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width">
+<title>Messages</title>
+<link rel="stylesheet" href="style.css">
+<style>.switch { appearance: none; min-height: 0; width: 42px; height: 24px; padding: 0; border: 0; border-radius: 12px; background: radial-gradient(circle 9px at 12px 50%, #fff 98%, transparent) #8a929b; cursor: pointer } .switch:checked { background: radial-gradient(circle 9px at 30px 50%, #fff 98%, transparent) #15171a }
+  .toasts { position: fixed; right: 16px; bottom: 16px; display: grid; gap: 8px } .toast { padding: 12px 16px; border-radius: 6px; background: #dcefe3; color: #14532d; font-size: 14px }</style>
+<main>
+  <header><h1>Messages</h1></header>
+  <ul>
+    <li class="row"><div style="flex:1"><h2>Late trains</h2><p class="muted">When yours is 5 minutes behind</p></div><input type="checkbox" role="switch" class="switch" id="late" aria-label="Late trains"></li>
+    <li class="row"><div style="flex:1"><h2>Platform changes</h2><p class="muted">Until you have boarded</p></div><input type="checkbox" role="switch" class="switch" id="platform" aria-label="Platform changes"></li>
+    <li class="row"><div style="flex:1"><h2>Ticket sales</h2><p class="muted">On the first of the month</p></div><input type="checkbox" role="switch" class="switch" id="sales" aria-label="Ticket sales"></li>
+  </ul>
+</main>
+<div class="toasts" role="status"></div>
+<script>
+  for (const box of document.querySelectorAll(".switch")) box.onchange = () => {
+    const toast = document.createElement("div");
+    toast.className = "toast";
+    toast.innerHTML = "<b>Success!</b><p>Setting updated successfully.</p>";
+    document.querySelector(".toasts").append(toast);
+    setTimeout(() => toast.remove(), 2500);
+  };
+</script>

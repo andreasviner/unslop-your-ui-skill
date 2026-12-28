@@ -1,7 +1,7 @@
 ---
 name: unslop-ui
 description: >-
-  Find and fix 30 AI-generated UI habits using headless browser screenshots,
+  Find and fix 40 AI-generated UI habits using headless Chrome screenshots,
   loading strips, interactive checks, and a two-pass review. Use when the user
   asks to unslop, de-slop, clean up, review, or polish a web UI, or when building
   new UI that should not look generated. Not for backend work or inventing a new
@@ -10,7 +10,7 @@ description: >-
 
 # Unslop UI
 
-Thirty rules for removing AI-generated UI habits, run as a loop: **screenshot, judge, fix, delete more, screenshot again.** Most fixes remove things. Keep the same product with less in the way; do not redesign it.
+Forty rules for removing AI-generated UI habits, run as a loop: **screenshot, judge, fix, delete more, screenshot again.** Most fixes remove things. Keep the same product with less in the way; do not redesign it.
 
 `<skill>` below is the folder holding this file.
 
@@ -18,11 +18,11 @@ Thirty rules for removing AI-generated UI habits, run as a loop: **screenshot, j
 
 - **Fix** *(default)*: Run all 5 steps.
 - **Review**: Run steps 1 to 3, report findings, edit nothing.
-- **Build**: Read [references/real-app-patterns.md](references/real-app-patterns.md), build with the 30 rules in mind, then run steps 2 to 5.
+- **Build**: Read [references/real-app-patterns.md](references/real-app-patterns.md), build with the 40 rules in mind, then run steps 2 to 5.
 
-## The 30 Rules
+## The 40 Rules
 
-**Seen by:** `scanner` = measured reliably, `both` = catches candidates and misses some, `you` = judge by eye. Open [references/rules.md](references/rules.md) for exceptions ("leave it when") and fix notes, [references/real-app-patterns.md](references/real-app-patterns.md) for #9, and [references/loading-and-stability.md](references/loading-and-stability.md) for #7, #10, and #15.
+**Seen by:** `scanner` = measured reliably, `both` = catches candidates and misses some, `you` = judge by eye. Open [references/rules.md](references/rules.md) for exceptions ("leave it when") and fix notes, [references/real-app-patterns.md](references/real-app-patterns.md) for #9, and [references/loading-and-stability.md](references/loading-and-stability.md) for #7, #10, #15, and #38.
 
 **Words & numbers**
 
@@ -36,6 +36,8 @@ Thirty rules for removing AI-generated UI habits, run as a loop: **screenshot, j
 | 19 | Don't invent numbers | Unsourced claims ("10,000+ users", "99.9%", "10x") | Delete; replace with real product data or nothing | you |
 | 23 | One date & number format | Mixed dates or currencies in one column | Single `Intl` formatter per type, right-aligned `tabular-nums` | scanner |
 | 27 | Delete AI words | Seamlessly, effortless, unlock, supercharge, elevate | Delete filler words; say what the feature does | scanner |
+| 33 | Say what went wrong | "Oops! Something went wrong" + dead-end "Try again" | State exact cause, mark the source, match button to recovery | both |
+| 36 | Use words customers know | Internal IDs, ALL-CAPS enums, stiff verbs ("Initiate") | Use plain customer words; map code values through a lookup | you |
 
 **Structure**
 
@@ -49,6 +51,8 @@ Thirty rules for removing AI-generated UI habits, run as a loop: **screenshot, j
 | 28 | Use fewer borders | Boxes inside boxes, bordered read-only values | Strip from inside out; separate with space and weight | scanner |
 | 29 | Same width on every page | Content column jumps width across tabs or routes | Set max-width and padding once in the shared layout | scanner (`pages`) |
 | 30 | Align everything exactly | Headings, labels, inputs, buttons off by 2 to 16px | Align via parent container; match field heights and edges | both |
+| 31 | Make it feel like one app | Titles, rows, buttons, and clock vary across screens | Reuse shared header, row, button, and time formats everywhere | scanner (`pages`) |
+| 34 | Line up your numbers | Stacked amounts left-aligned or with uneven digit widths | Right-align numeric columns + totals with `tabular-nums` | scanner |
 
 **Decoration**
 
@@ -63,6 +67,10 @@ Thirty rules for removing AI-generated UI habits, run as a loop: **screenshot, j
 | 21 | Don't draw your photos | Inline SVG hills/suns or gradients standing in for photos | Use real project/licensed photos or a plain gray tile | both |
 | 22 | Never use sparkles | `✨` or 4-point star SVGs on AI buttons | Delete the star; let the plain action label stand alone | scanner |
 | 24 | Color only for meaning | Arbitrary rainbow icon tiles, subtitles, and pills | Gray default, one accent, semantic red/amber for urgency | both |
+| 35 | No arrows on buttons | Trailing `→` on buttons ("Book now →") | Remove button arrows; external links use plain link + `↗` | scanner |
+| 37 | No grid backgrounds | Graph-paper lines or dot patterns behind heroes or cards | Delete decorative grid/dot layers and use a flat surface | scanner |
+| 39 | Number only real steps | `01`, `02`, `03` on unordered features or benefits | Remove fake numbers; keep `1, 2, 3` only for ordered steps | both |
+| 40 | Match nested corners | Square photo or pill button inside a very round card | Match inner radius to `outer radius - space` | scanner |
 
 **Behavior & loading**
 
@@ -73,6 +81,8 @@ Thirty rules for removing AI-generated UI habits, run as a loop: **screenshot, j
 | 10 | Use one skeleton | Cascading skeletons or false "No items yet" flash | Keep loading/error/empty/ready separate; one matched skeleton | scanner |
 | 15 | Fix your scrollbar | Wide bar shoves content left when overflow starts | `scrollbar-gutter: stable` + `scrollbar-width: thin` | scanner |
 | 25 | Highlight rows on hover | Clickable rows show no feedback under pointer | Full-row `:hover` background tint + `:focus-visible` style | scanner |
+| 32 | No toast for the obvious | "Success!" popup after flipping a visible toggle | Delete obvious toasts; keep failure handling, Undo, or remote results | scanner (`--do`) |
+| 38 | Stop fading everything in | Blank page sections until you scroll down to them | Render static content at `opacity: 1` from the start | scanner (1st load) |
 
 ## Workflow
 
@@ -80,48 +90,48 @@ Thirty rules for removing AI-generated UI habits, run as a loop: **screenshot, j
 - Find the target URL, running dev server route, or local HTML file. Check `assets/` or `photos/` for real photos (#21).
 - Read `DESIGN.md`, `PRODUCT.md`, tokens, and shared components if present; reuse them rather than inventing styles.
 - Check `git status`. If there is no version control, ask before deleting working features.
-- List the states to check: loaded, loading, empty, error, open dialogs (#3), expanded scroll areas (#15), and sibling tabs/pages (#29).
+- List the states to check: loaded, loading, empty, error (#33, using test data), toggles/saves (#32), open dialogs (#3), expanded scroll areas (#15), and sibling tabs/pages (#29, #31).
 
 ### 2. Screenshot it
-Needs Node 22+ and Chrome, Chromium, Edge, Brave, or Firefox (zero npm installs):
+Needs Node 22+ and Chrome, Chromium, or Edge (zero npm installs):
 
 ```bash
-# Desktop + mobile clean/marked screenshots, loading strip, and report
+# Desktop + mobile clean/marked screenshots, loading strip, scroll check (#38), and report
 node <skill>/scripts/unslop.mjs scan <url-or-file> --out .unslop/before
 
-# Interactive state (dialogs, expanded lists, in-app navigation)
+# Interactive state (dialogs #3, scrollbars #15, toggles/toasts #32, errors #33)
 node <skill>/scripts/unslop.mjs scan <url> --do "click:#new;click:#assign" --out .unslop/before-dialog
 
-# Multi-page or multi-tab width comparison (#29)
+# Multi-page or multi-tab width (#29) and app-cohesion (#31) comparison
 node <skill>/scripts/unslop.mjs pages <url1> <url2> --out .unslop/before-pages
 node <skill>/scripts/unslop.mjs pages <url> --tabs ".tab-btn" --out .unslop/before-tabs
 ```
 
-Steps for `--do`: `click:<css>`, `text:<label>`, `type:<css>=<val>`, `hover:<css>`, `press:<key>`, `wait:<ms>` (separated by `;`). Never step through live actions that send, pay, delete, or publish. Use `--browser firefox` (or `chrome` / a binary path) to pick a specific browser, `--viewport 1440x900` on slow pages, or `--delay 0` for quick static re-checks. For signed-in pages, start Chrome or Firefox with `--remote-debugging-port=9222` and pass `--cdp http://127.0.0.1:9222`.
+Steps for `--do`: `click:<css>`, `text:<label>`, `type:<css>=<val>`, `hover:<css>`, `press:<key>`, `wait:<ms>` (separated by `;`). Never step through live actions that send, pay, delete, or publish. With `--do`, toasts (#32) are captured even if they auto-dismiss; scroll fade-ins (#38) are only checked on a fresh load without `--do`. Use `--viewport 1440x900` on slow pages or `--delay 0` for quick static re-checks. For signed-in pages, start Chrome with `--remote-debugging-port=9222` and pass `--cdp http://127.0.0.1:9222`.
 
 If the script cannot run, take desktop, mobile, and throttled-load screenshots via Chrome DevTools MCP, Playwright, or `impeccable shot`. If nothing can take screenshots, work from source and say plainly that visual checks were not run.
 
 ### 3. Look at the pictures first
 Open the clean screenshots (`*-clean.png`) and `*-load.png` *before* reading `report.md` and `*-marked.png` (solid box = measured, dashed = needs judgement):
 1. Write one sentence for the screen's main job; judge every deletion against it.
-2. Check mobile screenshots for wrapped labels, overflow, and pushed-down buttons.
-3. Read the headings and buttons list at the end of `report.md` out of context (#4, #16).
-4. Check what the scanner cannot judge: photo honesty (#21), color meaning (#24), component consistency (#20), icon/text centering (#30), number sources (#19), and dead buttons with no handler (list them; do not silently delete or invent handlers).
-5. Check all 30 rules and trace each issue to its source component (fix a shared card once, then check other pages that use it). "Nothing found" is valid; never invent findings to fill a rule.
+2. Check `*-load.png` for layout jumps (#7), extra skeletons (#10), or staggered fade-ins (#38), and check mobile shots for wrapped labels or overflow.
+3. Read the headings and buttons list at the end of `report.md` out of context (#4, #16, #36).
+4. Check what the scanner cannot judge: photo honesty (#21), color meaning (#24), component consistency (#20), icon/text centering (#30), number sources (#19), whether numbered items fail the swap test (#39), and dead buttons with no handler (list them; do not silently delete or invent handlers).
+5. Check all 40 rules and trace each issue to its source component (fix a shared card or header once, then check other pages that use it). "Nothing found" is valid; never invent findings to fill a rule.
 6. Ask once before deleting a working feature someone may rely on (filters, exports, real metrics, legal text). Exception: unsourced vanity numbers (#19) are removed immediately and listed.
 
 ### 4. Fix in order
 Fix structure before polish so you do not style elements you will delete:
-1. **Place & parts:** #9, #3, #20, #29
-2. **Remove clutter:** #2, #14, #19, #6, #13, #22, #12
+1. **Place & parts:** #9, #3, #20, #29, #31
+2. **Remove clutter:** #2, #14, #19, #39, #6, #13, #22, #12, #35, #37, #38, #32 *(before removing a toast, make sure failures still show)*
 3. **Calm visual noise:** #28, #11, #1, #24, #26, #17
-4. **Rewrite copy & formats:** #4, #27, #16, #18, #23
+4. **Rewrite copy & formats:** #4, #27, #36, #16, #33, #18, #23
 5. **Photos & rows:** #21, #8, #25
 6. **Loading & scrollbars:** #7, #10, #15
-7. **Alignment:** #30
+7. **Numbers, corners & alignment:** #34, #40, #30
 8. **Second pass (#5):** Take fresh screenshots, inspect with fresh eyes, and delete the second layer of clutter (filters over short lists, repeated row details, leftover chrome).
 
-While editing: remove root markup and styles (never `display: none`), close gaps cleanly, preserve working behavior, routes, keyboard/focus accessibility, and contrast, never trade one tell for another, and never invent numbers, quotes, or fake photos.
+While editing: remove root markup and styles (never `display: none`), close gaps cleanly, preserve working behavior, routes, keyboard/focus accessibility, and contrast, never trade one tell for another, and never invent numbers, reasons, quotes, or fake photos.
 
 ### 5. Verify & report
 Re-run `scan` (same states and viewports), `pages` if applicable, and `compare`:
@@ -131,12 +141,12 @@ node <skill>/scripts/unslop.mjs scan <url-or-file> --out .unslop/after
 node <skill>/scripts/unslop.mjs compare .unslop/before .unslop/after
 ```
 
-**Done when:** Open `*-compare.png`, `*-clean.png`, and `*-load.png`. Confirm 0 measured findings at desktop and mobile, `CLS < 0.01` (target `0`), `maxModalDepth <= 1`, at most 1 shape-matched skeleton with zero false empty flash (and real empty state still works when empty), row hover highlight verified, shared column width across tabs/pages, main flow clicked through with zero page JS errors, and passing project lint/typecheck/tests.
+**Done when:** Open `*-compare.png`, `*-clean.png`, and `*-load.png`. Confirm 0 measured findings at desktop and mobile, `CLS < 0.01` (target `0`), `maxModalDepth <= 1`, at most 1 shape-matched skeleton with zero false empty flash (and real empty state works when empty), row hover highlight verified, no obvious-action toasts (#32), specific error recovery (#33), right-aligned tabular numbers (#34), zero scroll fade-ins (#38), matching nested corners (#40), consistent width and shared look across `pages` (#29, #31), main flow clicked through with zero page JS errors, and passing project lint/typecheck/tests.
 
 **Keep the report short:** 1-sentence summary, compare image path, fixes by rule + file, **deleted items list**, intentional keeps with reasons, and open questions. Add `.unslop/` to `.gitignore` if missing; do not commit it.
 
 ## What Stays
 
-- **Never delete:** Error and recovery messages, irreversible warnings or costs, legal/privacy/safety copy, non-obvious format rules, screen-reader labels and alt text, visible edges of fields/buttons and focus rings, active recording/call/screen-share indicators, or user-written content (messages, reviews, user emoji).
-- **When rules conflict:** User request > project design system (`DESIGN.md`, real brand colors) > these rules. On marketing pages, #2, #4, #5, and #17 are looser; in articles/docs, #2, #18, and #27 apply to UI chrome only. **#19 (no invented numbers) is never looser.**
+- **Never delete:** Error and recovery messages, the only sign that something worked or failed, numbers on real ordered steps, irreversible warnings or costs, legal/privacy/safety copy, non-obvious format rules, screen-reader labels and alt text, visible edges of fields/buttons and focus rings, active recording/call/screen-share indicators, or user-written content (messages, reviews, user emoji).
+- **When rules conflict:** User request > project design system (`DESIGN.md`, real brand colors) > these rules. On marketing pages, #2, #4, #5, and #17 are looser. If customers are domain experts, their terms are the plain words (#36). Sign-in and fraud errors stay vague on purpose (#33). In articles/docs, #2, #18, #27, and #36 apply to UI chrome only. **#19 (no invented numbers) is never looser.**
 - **With Impeccable:** If [Impeccable](https://impeccable.style) is installed, read `PRODUCT.md`/`DESIGN.md`, optionally include `npx impeccable detect` findings, and run `/impeccable polish` after verification. Do not install it without asking.

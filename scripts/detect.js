@@ -1,10 +1,10 @@
 // Runs inside the page. Two globals:
-//   __unslopWatch()  installed before the page loads; records layout shifts and loading phases
+//   __unslopWatch()  installed before the page loads; records layout shifts, loading phases and toasts
 //   __unslopDetect() run once the page has settled; returns findings, copy inventory and metrics
 // Findings are candidates. "high" means measured, "review" means a person or model must judge it.
 
 window.__unslopWatch = function () {
-  const log = (window.__unslopLog = { shifts: [], phases: [] }); // times are epoch ms, so they survive a page change
+  const log = (window.__unslopLog = { shifts: [], phases: [], toasts: [] }); // times are epoch ms, so they survive a page change
 
   const name = (el) => {
     if (!el || el.nodeType !== 1) return '(text)';
@@ -13,89 +13,27 @@ window.__unslopWatch = function () {
   };
   const box = (r) => ({ x: Math.round(r.x), y: Math.round(r.y), w: Math.round(r.width), h: Math.round(r.height) });
 
-  let nativeShift = false;
   try {
-    if (typeof PerformanceObserver !== 'undefined' && PerformanceObserver.supportedEntryTypes?.includes('layout-shift')) {
-      new PerformanceObserver((list) => {
-        for (const e of list.getEntries()) {
-          log.shifts.push({
-            at: Math.round(performance.timeOrigin + e.startTime),
-            score: e.value,
-            afterInput: e.hadRecentInput,
-            moved: (e.sources || []).map((s) => {
-              const el = s.node && s.node.nodeType === 3 ? s.node.parentElement : s.node;
-              return {
-                el: name(el),
-                text: ((el && el.textContent) || '').trim().replace(/\s+/g, ' ').slice(0, 50),
-                interactive: !!(el && el.matches && (el.matches('a,button,input,select,textarea') || el.querySelector('a,button,input,select,textarea'))),
-                from: box(s.previousRect),
-                to: box(s.currentRect),
-              };
-            }),
-          });
-        }
-      }).observe({ type: 'layout-shift', buffered: true });
-      nativeShift = true;
-    }
+    new PerformanceObserver((list) => {
+      for (const e of list.getEntries()) {
+        log.shifts.push({
+          at: Math.round(performance.timeOrigin + e.startTime),
+          score: e.value,
+          afterInput: e.hadRecentInput,
+          moved: (e.sources || []).map((s) => {
+            const el = s.node && s.node.nodeType === 3 ? s.node.parentElement : s.node;
+            return {
+              el: name(el),
+              text: ((el && el.textContent) || '').trim().replace(/\s+/g, ' ').slice(0, 50),
+              interactive: !!(el && el.matches && (el.matches('a,button,input,select,textarea') || el.querySelector('a,button,input,select,textarea'))),
+              from: box(s.previousRect),
+              to: box(s.currentRect),
+            };
+          }),
+        });
+      }
+    }).observe({ type: 'layout-shift', buffered: true });
   } catch {}
-
-  // Fallback for engines without the Layout Instability API (Firefox): track geometry changes between samples.
-  let prevRects = new WeakMap(), lastW = innerWidth, lastH = innerHeight, lastInput = -Infinity;
-  if (!nativeShift) {
-    const markInput = () => { lastInput = performance.now(); };
-    for (const ev of ['pointerdown', 'mousedown', 'keydown', 'touchstart']) addEventListener(ev, markInput, { capture: true, passive: true });
-  }
-  const scrollOf = (el) => {
-    let x = scrollX, y = scrollY;
-    for (let p = el.parentElement; p && p !== document.documentElement; p = p.parentElement) { x += p.scrollLeft; y += p.scrollTop; }
-    return [x, y];
-  };
-  const trackShifts = () => {
-    if (nativeShift || !document.body) return;
-    if (document.readyState === 'loading' || [...document.querySelectorAll('link[rel="stylesheet"]')].some((l) => !l.sheet)) return;
-    if (innerWidth !== lastW || innerHeight !== lastH) { prevRects = new WeakMap(); lastW = innerWidth; lastH = innerHeight; }
-    const moved = [], seenDelta = new Map();
-    const animated = new Set((document.getAnimations?.() || []).map((a) => a.effect?.target).filter(Boolean));
-    for (const el of document.body.querySelectorAll('*')) {
-      if (/^(SCRIPT|STYLE|NOSCRIPT|TEMPLATE|BR)$/.test(el.tagName) || animated.has(el)) continue;
-      const r = el.getBoundingClientRect();
-      if (r.width < 2 || r.height < 2) continue;
-      const [sx, sy] = scrollOf(el);
-      const cur = { x: Math.round(r.x + sx), y: Math.round(r.y + sy), w: Math.round(r.width), h: Math.round(r.height), vx: Math.round(r.x), vy: Math.round(r.y) };
-      const prev = prevRects.get(el);
-      prevRects.set(el, cur);
-      if (!prev) continue;
-      const dx = cur.x - prev.x, dy = cur.y - prev.y;
-      if (Math.abs(dx) < 2 && Math.abs(dy) < 2) continue;
-      seenDelta.set(el, `${dx},${dy}`);
-      moved.push({ el, prev, cur, dx, dy });
-    }
-    const top = moved.filter(({ el, dx, dy }) => {
-      for (let p = el.parentElement; p && p !== document.body; p = p.parentElement) if (seenDelta.get(p) === `${dx},${dy}`) return false;
-      return true;
-    });
-    if (!top.length) return;
-    const viewArea = Math.max(1, innerWidth * innerHeight), viewMax = Math.max(1, innerWidth, innerHeight);
-    let area = 0, maxDist = 0;
-    for (const { prev, cur, dx, dy } of top) {
-      const x1 = Math.max(0, Math.min(prev.vx, cur.vx)), y1 = Math.max(0, Math.min(prev.vy, cur.vy));
-      const x2 = Math.min(innerWidth, Math.max(prev.vx + prev.w, cur.vx + cur.w)), y2 = Math.min(innerHeight, Math.max(prev.vy + prev.h, cur.vy + cur.h));
-      if (x2 > x1 && y2 > y1) area += (x2 - x1) * (y2 - y1);
-      maxDist = Math.max(maxDist, Math.abs(dx), Math.abs(dy));
-    }
-    log.shifts.push({
-      at: Date.now(),
-      score: Math.min(1, area / viewArea) * (maxDist / viewMax),
-      afterInput: performance.now() - lastInput < 500,
-      moved: top.slice(0, 10).map(({ el, prev, cur }) => ({
-        el: name(el),
-        text: (el.textContent || '').trim().replace(/\s+/g, ' ').slice(0, 50),
-        interactive: !!(el.matches && (el.matches('a,button,input,select,textarea') || el.querySelector('a,button,input,select,textarea'))),
-        from: { x: prev.vx, y: prev.vy, w: prev.w, h: prev.h },
-        to: { x: cur.vx, y: cur.vy, w: cur.w, h: cur.h },
-      })),
-    });
-  };
 
   const SKELETON = '[class*="skeleton" i],[class*="skel" i],[class*="shimmer" i],[class*="placeholder-glow" i],[class*="animate-pulse" i],[class*="loading-bar" i],[class*="loading-card" i],[data-skeleton],[data-slot="skeleton"]';
   const SPINNER = '[role="progressbar"]:not([aria-valuenow]),[class*="spinner" i],[class*="animate-spin" i],[class*="loader" i]';
@@ -106,9 +44,23 @@ window.__unslopWatch = function () {
     return el.checkVisibility ? el.checkVisibility({ opacityProperty: true, visibilityProperty: true }) : true;
   };
 
+  // Toasts leave again by themselves, so they are noted while they are on screen (rule 32).
+  const TOAST = '[data-sonner-toast],[class*="toast" i],[class*="snackbar" i],[role="status"],[role="alert"]';
+  const toasts = () => {
+    for (const el of document.querySelectorAll(TOAST)) {
+      if (!shown(el) || el.parentElement.closest(TOAST) || el.closest('dialog,[role="dialog"]')) continue;
+      const text = (el.innerText || '').trim().replace(/\s+/g, ' ').slice(0, 90);
+      let floats = getComputedStyle(el).position === 'absolute';
+      for (let n = el; n && !floats; n = n.parentElement) floats = getComputedStyle(n).position === 'fixed';
+      if (!text || !floats || log.toasts.some((t) => t.text === text)) continue;
+      const action = [...el.querySelectorAll('a[href],button')].some((b) => b.innerText.trim().length > 1 && !/^(close|dismiss|ok)$/i.test(b.innerText.trim()));
+      log.toasts.push({ at: Date.now(), text, action, el: name(el) });
+    }
+  };
+
   const sample = () => {
     if (!document.body) return;
-    trackShifts();
+    toasts();
     const blocks = [];
     for (const el of document.querySelectorAll(SKELETON)) {
       if (!shown(el) || el.parentElement.closest(SKELETON)) continue;
@@ -148,7 +100,7 @@ window.__unslopWatch = function () {
   };
   let timer = setInterval(sample, 50);
   window.__unslopStop = () => { clearInterval(timer); sample(); return log; };
-  window.__unslopRestart = () => { clearInterval(timer); log.shifts = []; log.phases = []; prevRects = new WeakMap(); lastW = innerWidth; lastH = innerHeight; sample(); timer = setInterval(sample, 50); };
+  window.__unslopRestart = () => { log.shifts = []; log.phases = []; log.toasts = []; sample(); timer = setInterval(sample, 50); };
 };
 
 window.__unslopDetect = function () {
@@ -345,7 +297,7 @@ window.__unslopDetect = function () {
     const tiles = kids.filter((k) => {
       const l = [k, ...k.querySelectorAll('*')].filter((x) => visible(x) && own(x));
       if (l.length < 2 || words(text(k)) > 10) return false;
-      const n = l.find((x) => /^[^\p{L}]*\d[\d.,]*\s*([%kKmMx+★]|\/\s*\d+)?$/u.test(own(x)));
+      const n = l.find((x) => !/^0\d$/.test(own(x)) && /^[^\p{L}]*\d[\d.,]*\s*([%kKmMx+★]|\/\s*\d+)?$/u.test(own(x)));
       return n && l.some((x) => x !== n && parseFloat(style(n).fontSize) >= parseFloat(style(x).fontSize) * 1.25);
     });
     if (tiles.length === kids.length) statRows.push(parent);
@@ -430,7 +382,7 @@ window.__unslopDetect = function () {
   for (const [el, left, top] of inner) if (el.scrollLeft !== left || el.scrollTop !== top) el.scrollTo({ left, top, behavior: 'instant' });
   scrollTo({ left: keep[0], top: keep[1], behavior: 'instant' });
 
-  // 9. The one convention from the video that can be measured: the total sits with the pay button.
+  // 9. The one convention that can be measured: the total sits with the pay button.
   const pay = buttons.find((b) => /^(place order|pay\b|buy now|complete (order|purchase)|confirm (order|and pay))/i.test(text(b)));
   const total = pay && seen.find((el) => leaf(el) && /^(order )?total\b/i.test(text(el)));
   if (total) {
@@ -439,7 +391,7 @@ window.__unslopDetect = function () {
     if (between.length) add(9, 'high', `${between.length} fields separate the total from "${text(pay)}"`, [total, pay]);
   }
 
-  // ---------- Part 2 of the videos: rules 11 to 20 ----------
+  // ---------- Rules 11 to 20 ----------
   const paints = (css) => css.match(/(?:rgba?|hsla?|oklch|oklab|lab|lch|color)\([^()]*\)/gi) || [];
   const hue = (c) => {
     const { r, g, b } = rgba(c), max = Math.max(r, g, b), d = max - Math.min(r, g, b);
@@ -617,14 +569,25 @@ window.__unslopDetect = function () {
   }
   if (shapes.size > 2) add(20, 'review', `Buttons come in ${shapes.size} corner shapes (${[...shapes].map(([k, b]) => `${k} ×${b.length}`).join(', ')})`, [...shapes.values()].map((b) => b[0]));
 
-  // ---------- Part 3 of the videos: rules 21 to 30 ----------
+  // ---------- Rules 21 to 30 ----------
+  // Grid and dot patterns (rule 37). A drawing surface, chart, map or calendar may have one.
+  const workspace = (el) => { for (let n = el; n; n = n.parentElement) if (/(^|[\s_-])(canvas|editor|whiteboard|kanban|chart|graph|plot|map|calendar|timeline|react-flow)/i.test(n.getAttribute('class') || '')) return true; return false; };
+  const lattice = (s) => {
+    const img = s.backgroundImage;
+    if (/url\([^)]*\b(grid|dots?|graph-paper)\b[^)]*\.(svg|png|webp)/i.test(img)) return 'a grid';
+    const layers = (img.match(/(repeating-)?(linear|radial)-gradient\((?:[^()]|\([^()]*\))*\)/g) || []).filter((g) => /\) (0?\.\d+|[123](\.\d+)?)px/.test(g));
+    const tile = /px/.test(s.backgroundSize) ? parseFloat(s.backgroundSize) : /^repeating/.test(layers[0] || '') ? 1 : Infinity;
+    if (!layers.length || tile > 160) return null;
+    return layers.some((g) => /radial/.test(g)) ? 'dots' : layers.length > 1 ? 'a grid' : 'lines';
+  };
+
   // 21. Drawings standing in for photos.
   const art = seen.filter((el) => {
     const r = rect(el);
     if (r.width < 90 || r.height < 56 || el.closest('[class*="chart" i],[class*="graph" i],[class*="map" i],[class*="logo" i]')) return false;
     if (el.tagName === 'svg') return !el.querySelector('text,foreignObject') && el.querySelectorAll('path,circle,rect,ellipse,polygon').length >= 2 && !!(el.querySelector('linearGradient,radialGradient') || new Set([...el.querySelectorAll('[fill]')].map((n) => n.getAttribute('fill'))).size >= 3);
     if (el.tagName === 'IMG') return /\.svg($|\?)|^data:image\/svg/i.test(el.currentSrc || el.src);
-    return !text(el) && !el.children.length && /gradient\(/.test(style(el).backgroundImage) && !/url\(/.test(style(el).backgroundImage) && !el.closest('[class*="skeleton" i]');
+    return !text(el) && !el.children.length && /gradient\(/.test(style(el).backgroundImage) && !/url\(/.test(style(el).backgroundImage) && !lattice(style(el)) && !el.closest('[class*="skeleton" i]');
   });
   const inLists = art.filter(inRow);
   if (inLists.length >= 2) add(21, 'high', 'Drawn or gradient images where each item needs its own photo', inLists);
@@ -778,13 +741,162 @@ window.__unslopDetect = function () {
     if (off.length) add(30, 'review', 'Rows start at slightly different positions', off.map(([l]) => l));
   }
 
+  // ---------- Rules 31 to 40. Rule 32 comes from the watcher, 31 from comparing pages ----------
+  const span = (el) => { const range = document.createRange(); range.selectNodeContents(el); return range.getBoundingClientRect(); };
+  const spread = (vals) => Math.max(...vals) - Math.min(...vals);
+
+  // 33. Errors that do not say what went wrong.
+  const OOPS = /\b(oops|whoops|uh[ -]oh|something went wrong|(unknown|unexpected|unspecified|internal) error|an error (has )?occurred)\b/i;
+  const RAWERROR = /\[object Object\]|\b(failed to fetch|network ?error|(type|syntax|reference)error|ECONN\w+|ETIMEDOUT|status code \d{3})\b|\berror:? (code )?#?\d{3,}\b/i;
+  const BARE = /^(error|invalid( input| value)?|failed|failure|request failed)[.!]?$/i;
+  const errors = talk.filter((el) => words(text(el)) <= 25 && (OOPS.test(own(el)) || RAWERROR.test(own(el)) || (BARE.test(own(el)) && el.closest('[role="alert"],[class*="error" i],[class*="alert" i]'))));
+  if (errors.length) add(33, 'high', `The error does not say what went wrong: ${quote(errors)}`, errors);
+
+  // 34. Numbers in a column: right edges first, then digits of equal width.
+  const AMOUNT = /^[-+−(]?\s?(?:[$€£¥]|[A-Z]{3}\s)?\s?\d{1,3}(?:[ ,.'’]?\d{3})*(?:[.,]\d{1,2})?\)?(?:\s?(?:%|[$€£¥]|[kmgt]b|[A-Z]{3}|k|m))?$/i;
+  const columned = new Set();
+  for (const rows of lists) {
+    if (new Set(rows.map((r) => Math.round(rect(r).left))).size > 1) continue; // a grid of cards
+    const cells = rows.map((r) => leaves(r));
+    for (let i = -1; i < Math.max(...cells.map((c) => c.length)); i++) {
+      const col = cells.map((c) => [c.at(i), c]).filter(([el]) => el && AMOUNT.test(text(el)));
+      if (col.length < 3 || col.length < rows.length * 0.7 || columned.has(col[0][0])) continue;
+      if (new Set(col.map(([el]) => text(el).replace(/\D/g, '').length)).size < 2) continue;
+      // Only a real column: every number has text to its left on the same line. A price under a card's title does not.
+      if (!col.every(([el, c]) => { const a = span(el); return c.some((o) => { const b = span(o); return o !== el && b.right <= a.left + 1 && b.top < a.bottom && b.bottom > a.top; }); })) continue;
+      const els = col.map(([el]) => el), at = els.map(span);
+      els.forEach((el) => columned.add(el));
+      if (spread(at.map((a) => a.right)) > 2) {
+        const how = spread(at.map((a) => a.left)) <= 1.5 ? 'left-aligned' : spread(at.map((a) => a.left + a.right)) <= 3 ? 'centered' : null;
+        if (how) add(34, els.some((el) => /[$€£¥]|[.,]\d/.test(text(el))) ? 'high' : 'review', `Numbers in a column are ${how}, so their digits do not line up: ${quote(els)}`, els);
+        continue;
+      }
+      const probe = document.createElement('span');
+      probe.style.cssText = 'position:absolute;visibility:hidden;white-space:nowrap';
+      els[0].append(probe);
+      const wide = ['1111111111', '0000000000'].map((t) => { probe.textContent = t; return rect(probe).width; });
+      probe.remove();
+      if (spread(wide) > 1.5) add(34, 'review', 'Digits in this column have different widths. Use tabular-nums', els);
+    }
+  }
+
+  // 35. Arrows on buttons. The arrow at the end of a row and the one on a link to another site may stay.
+  const ARROW = /[→➔➜➝➞➙⟶»›>]\s*$/u;
+  const ARROW_PATH = /^(m12 5 7 7-7 7|m9 18 6-6-6-6|M13\.5 4\.5 21 12|M5 12h14)/i; // Lucide, Heroicons
+  const arrowOf = (el) => {
+    if (/[→›»]/.test(style(el, '::after').content)) return true;
+    if (ARROW.test(text(el))) {
+      const glyph = [...el.querySelectorAll('*')].find((n) => visible(n) && ARROW.test(own(n)) && own(n).length === 1);
+      if (!glyph) return true;
+      const label = document.createRange();
+      label.setStart(el, 0);
+      label.setEndBefore(glyph);
+      return rect(glyph).left - label.getBoundingClientRect().right < 40; // further away it ends a row
+    }
+    const icon = [...el.querySelectorAll('svg,i,img')].filter(visible).at(-1);
+    if (!icon || !(/(arrow|chevron|caret)[-_]?(narrow[-_]?|long[-_]?|small[-_]?)?right/i.test(`${icon.getAttribute('class')} ${icon.getAttribute('data-icon')} ${icon.getAttribute('data-lucide')} ${icon.getAttribute('src')}`) || [...icon.querySelectorAll('path')].some((p) => ARROW_PATH.test(p.getAttribute('d') || '')))) return false;
+    const label = leaves(el).find((l) => !icon.contains(l));
+    return !!label && rect(icon).left >= span(label).left && rect(icon).left - span(label).right < 40;
+  };
+  const PAGER = /^(next|prev(ious)?|back|older|newer|skip)\b/i;
+  const pointed = seen.filter((el) => (buttons.includes(el) || el.matches('a[href]')) && /\p{L}/u.test(text(el)) && words(text(el)) <= 7 && rect(el).height <= 72
+    && !PAGER.test(text(el)) && !lists.some((rows) => rows.includes(el)) && !el.closest('nav,[class*="breadcrumb" i],[class*="pagination" i]') && arrowOf(el));
+  const pressed = pointed.filter((el) => { const s = style(el); return buttons.includes(el) || solid(s.backgroundColor) || (parseFloat(s.borderTopWidth) > 0 && parseFloat(s.borderLeftWidth) > 0); });
+  if (pressed.length) add(35, 'high', `Arrow on a button: ${quote(pressed)}`, pressed);
+  const trailing = pointed.filter((el) => !pressed.includes(el));
+  if (trailing.length) add(35, 'review', `Arrow after a link: ${quote(trailing)}`, trailing);
+
+  // 36. Words customers know. Raw values are measured. Whether a word is known is for a person to say.
+  const VALUE = /^([A-Z][A-Z0-9]*(_[A-Z0-9]+)+|null|undefined|NaN)$/;
+  const INSIDER = /\b(initiat(e|es|ing)|terminat(e|es|ing)|utili[sz](e|es|ing|ation)|execut(e|es|ing)|instantiat\w+|(de)?provision(ed|ing)?|entit(y|ies)|payloads?|endpoints?|backend|parameters?|uplink|telemetry|retrieval|synchroni[sz]\w+|commenc\w+|remediat\w+)\b/i;
+  const raw = talk.filter((el) => VALUE.test(own(el)));
+  const insider = talk.filter((el) => !raw.includes(el) && words(text(el)) <= 25 && (INSIDER.test(own(el)) || /^[A-Z]{8,}$/.test(own(el)) || /^[a-z]+(_[a-z0-9]+)+$/.test(own(el))));
+  if (raw.length) add(36, 'high', `Values straight from the code: ${quote(raw)}`, raw);
+  if (insider.length) add(36, 'review', `Would a customer say this? ${quote(insider)}`, insider);
+
+  // 37. Grid and dot backgrounds.
+  for (const el of [document.documentElement, document.body, ...seen]) {
+    const r = rect(el);
+    if (r.width < 240 || r.height < 160 || r.width * r.height < view * 0.08 || workspace(el)) continue;
+    if (el.tagName === 'svg') {
+      const p = el.querySelector('pattern');
+      if (p && el.querySelector('[fill^="url("]') && parseFloat(p.getAttribute('width')) <= 160) add(37, 'high', 'Grid or dot pattern behind the content', el);
+      continue;
+    }
+    const kinds = [null, '::before', '::after'].map((p) => { const s = style(el, p); return p && s.content === 'none' ? null : lattice(s); }).filter(Boolean);
+    if (kinds.length) add(37, kinds.includes('lines') ? 'review' : 'high', `Background of ${kinds[0]} behind the content`, el, el.contains(document.body) ? { selector: el.tagName.toLowerCase(), text: '' } : {});
+  }
+
+  // 38. Content that stays invisible until someone scrolls to it. The scanner scrolled the page and noted what appeared.
+  const woke = (window.__unslopWoke || []).filter((el) => el.isConnected);
+  if (woke.length) add(38, woke.length > 1 ? 'high' : 'review', `${woke.length} ${woke.length > 1 ? 'parts of the page are' : 'part of the page is'} invisible until you scroll there`, woke);
+
+  // 39. Number only real steps.
+  const REAL = /\b(how (it|this|to|we)|steps?|process|get(ting)? started|set ?up|instructions?|recipe|method|directions|guide|what happens|timeline|agenda|program(me)?|schedule|chapters?|lessons?|episodes?|tracks?|rank\w*|top \d+|leaderboard|standings|results)\b/i;
+  const above = (el) => text(headings.filter((h) => !h.contains(el) && h.compareDocumentPosition(el) & Node.DOCUMENT_POSITION_FOLLOWING).at(-1) || document.createElement('i'));
+  const numbered = (els, padded) => {
+    if (REAL.test(above(els[0]))) return;
+    const ordered = els.some((el) => el.closest('ol'));
+    if (padded || !ordered) add(39, padded && !ordered ? 'high' : 'review', `Numbered 1 to ${els.length}, but is there an order?`, els);
+  };
+  let run = [];
+  for (const el of talk.filter((x) => /^0[1-9]([.)/]?$|\s*[.)/:|–—-]?\s*\p{L})/u.test(own(x)) && !x.closest('table,time,select,nav,[role="grid"],[class*="calendar" i],[class*="pagination" i]'))) {
+    const n = parseInt(own(el), 10);
+    if (n !== run.length + 1) { if (run.length > 2) numbered(run, true); run = []; }
+    if (n === run.length + 1) run.push(el);
+  }
+  if (run.length > 2) numbered(run, true);
+  for (const rows of lists) {
+    const first = rows.map((r) => leaves(r)[0]);
+    if (first.every((el, i) => new RegExp(`^${i + 1}[.)]?$`).test(text(el))) && !rows[0].closest('table')) numbered(first, false);
+    const counter = rows.map((r) => [r, ...r.querySelectorAll('*')].map((el) => style(el, '::before').content).find((c) => /^counters?\(/.test(c)));
+    if (counter.every(Boolean)) numbered(rows, /leading-zero/.test(counter[0]));
+  }
+
+  // 40. Nested corners: the inner radius is the outer radius minus the space between them.
+  const radiusOf = (el, c) => { const r = rect(el), v = style(el)[`border${c}Radius`].split(' ')[0]; return Math.min(/%/.test(v) ? (parseFloat(v) / 100) * r.width : parseFloat(v), r.width / 2, r.height / 2); };
+  const edges = new Map();
+  const edged = (el) => {
+    if (!edges.has(el)) {
+      const s = style(el);
+      edges.set(el, el.matches('img,video,canvas,iframe') || (rgba(s.backgroundColor).a > 0.1 && s.backgroundColor !== surface(el)) || /url\(|gradient\(/.test(s.backgroundImage)
+        || ['Top', 'Right', 'Bottom', 'Left'].every((d) => parseFloat(s[`border${d}Width`]) > 0 && rgba(s[`border${d}Color`]).a > 0.04));
+    }
+    return edges.get(el);
+  };
+  const frames = new Map();
+  for (const el of seen) {
+    const r = rect(el);
+    if (r.width < 24 || r.height < 24 || el.closest('svg') || !edged(el)) continue;
+    let outer = el.parentElement;
+    while (outer && outer !== document.body && !edged(outer)) outer = outer.parentElement;
+    if (!outer || outer === document.body) continue;
+    const o = rect(outer);
+    for (const c of ['TopLeft', 'TopRight', 'BottomLeft', 'BottomRight']) {
+      const R = radiusOf(outer, c), have = radiusOf(el, c);
+      const dx = /Left/.test(c) ? r.left - o.left : o.right - r.right, dy = /Top/.test(c) ? r.top - o.top : o.bottom - r.bottom;
+      if (R < 8 || dx < 1 || dy < 1 || Math.abs(dx - dy) > 4 || Math.max(dx, dy) >= R) continue; // far enough apart, the corners are independent
+      const pill = have >= r.height / 2 - 1;
+      if (pill && (r.height < 32 || Math.abs(r.width - r.height) <= 2)) continue; // tags, avatars, round icon buttons
+      const want = R - (dx + dy) / 2;
+      if (Math.abs(have - want) <= Math.max(4, want * 0.35)) continue;
+      const list = frames.get(outer) || [];
+      if (!list.some((x) => x.el === el)) list.push({ el, have, want, R, pill });
+      frames.set(outer, list);
+    }
+  }
+  for (const list of frames.values()) {
+    const px = (key) => [...new Set(list.map((x) => Math.round(x[key])))].join(', ');
+    add(40, list.every((x) => x.pill) ? 'review' : 'high', `Corners of ${px('have')}px inside a ${px('R')}px corner. About ${px('want')}px would follow it`, list.map((x) => x.el));
+  }
+
   // For rule 25: lists whose rows can be clicked. The mouse is moved from outside the page.
   const hover = clickable.filter((rows) => rows.every((r) => !r.matches('nav,section,aside,header,footer,article') && rect(r).height <= 160 && r.querySelectorAll(ACTION).length <= 4)).slice(0, 5).map((rows, n) => { const i = Math.min(1, rows.length - 1); rows[i].setAttribute('data-unslop-hover', n); return { selector: path(rows[i]), box: place(rows[i]) }; });
 
   // For rule 29: the content column is the closest box around the first heading that holds most of the page's text.
+  const inside = (el) => !el.closest('nav,aside,footer,body > header,dialog,[role="dialog"]');
   const column = () => {
     const root = seen.find((el) => el.matches('main,[role="main"]')) || document.body;
-    const inside = (el) => !el.closest('nav,aside,footer,body > header,dialog,[role="dialog"]');
     const all29 = leaves(root).filter(inside), total29 = all29.reduce((n, el) => n + text(el).length, 0);
     let box = all29.find((el) => el.matches('h1,h2') || el.closest('h1,h2')) || all29[0];
     if (!box) return null;
@@ -792,6 +904,22 @@ window.__unslopDetect = function () {
     const r = rect(box), s = style(box);
     return { selector: path(box) || 'body', left: Math.round(r.left + parseFloat(s.paddingLeft)), right: Math.round(r.right - parseFloat(s.paddingRight)), title: text(all29.find((el) => el.closest('h1,h2')) || all29[0]).slice(0, 40) };
   };
+
+  // For rule 31: what should be the same on every screen of an app.
+  const look = (col) => {
+    const h = headings.filter(inside).find((el) => el.matches('h1')) || headings.find(inside), out = {};
+    const type = (el) => [parseFloat(style(el).fontSize), +style(el).fontWeight];
+    if (h) { out.title = type(h); if (col) out.start = [Math.round(span(h).left - col.left), Math.round(span(h).top + scrollY)]; }
+    const rows = lists.filter((r) => inside(r[0])).sort((a, b) => b.length - a.length)[0];
+    if (rows) out.rows = type(leaves(rows[0])[0]);
+    const filled = buttons.filter((b) => inside(b) && !inRow(b) && solid(style(b).backgroundColor));
+    const b = filled.find((x) => contrast(style(x).backgroundColor, surface(x)) >= 3) || filled[0];
+    if (b) out.button = [Math.round(rect(b).height), Math.round(radiusOf(b, 'TopLeft'))];
+    const all31 = talk.map(own), ampm = all31.some((t) => /\b\d{1,2}(:\d{2})?\s?[ap]\.?m\b/i.test(t)), day = all31.some((t) => /\b(1[3-9]|2[0-3]):[0-5]\d\b(?!\s?[ap]\.?m)/i.test(t));
+    if (ampm || day) out.clock = [ampm && day ? 'both' : ampm ? '12 hours' : '24 hours'];
+    return out;
+  };
+  const col = column();
 
   // One line for the same question asked many times.
   for (const f of [...findings]) {
@@ -819,7 +947,8 @@ window.__unslopDetect = function () {
       return lines.length > 1 && lines.at(-1).top >= lines[0].bottom - 2 && !el.querySelector('br') && ![...el.children].some((c) => /block|flex|grid/.test(style(c).display));
     }).map((el) => text(el)),
     hover,
-    column: column(),
+    column: col,
+    look: look(col),
     fontSizes: scale.map(([k]) => k),
     copy: { headings: inventory(headings), buttons: inventory(buttons), rowTitles: inventory(rowTitles) },
     metrics: {

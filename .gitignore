@@ -1,5 +1,14 @@
-# Generated screenshots & audit output
+# Generated screenshots & temp audit output
 .unslop/
+.unslop-audit/
+.unslop-screenshots/
+.eval-run/
+.tmp/
+
+# Source videos
+*.mp4
+*.mov
+*.webm
 
 # Dependencies & OS files
 node_modules/

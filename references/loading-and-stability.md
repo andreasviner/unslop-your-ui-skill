@@ -1,6 +1,6 @@
-# Loading, Layout Shift & Scrollbars (Rules #7, #10, #15)
+# Loading, Layout Shift, Scrollbars & Motion (Rules #7, #10, #15, #38)
 
-Loading and overflow bugs rarely show up in static code and are easy to miss on fast localhost connections. Verify them with `unslop.mjs scan` (which delays images/XHR/Fetch by 900ms, records `PerformanceObserver('layout-shift')`, and renders `*-load.png`).
+Loading, overflow, and scroll-reveal bugs rarely show up in static code and are easy to miss on fast localhost connections. Verify them with `unslop.mjs scan` (which delays images/XHR/Fetch by 900ms, records `PerformanceObserver('layout-shift')`, scrolls to catch hidden sections, and renders `*-load.png`).
 
 ## Rule #7: Zero Layout Shift (`CLS = 0`)
 
@@ -44,3 +44,10 @@ html { scrollbar-gutter: stable; }
 - Replace `100vw` with `100%` to prevent horizontal overflow from the root scrollbar.
 - Never hide scrollbars (`scrollbar-width: none`) if it removes the only cue that content scrolls, and avoid unnecessary inner scroll boxes when normal page scrolling works better.
 - Verify with `--do "click:#show-all"` (or `text:Show all`): zero sideways shift on desktop, zero horizontal scroll at 390px and 1440px.
+
+## Rule #38: No Scroll Fade-Ins
+
+- **Render static sections at `opacity: 1` from the start:** Delete scroll-reveal wrappers (`<FadeIn>`, `whileInView`, `data-aos`, `.reveal`) **and** their hidden CSS state (`opacity: 0; transform: translateY(...)`). Deleting only the script while leaving `.reveal { opacity: 0 }` hides the content permanently.
+- **Keep real observer jobs:** Do not break an `IntersectionObserver` that handles infinite loading, active table-of-contents highlighting, or view tracking.
+- **Keep responsive motion:** Short transitions (100 to 300ms) that answer a user action (opening a popover, toggling a switch, sorting rows, fading in a late image over its gray box) are fine, and should disable under `@media (prefers-reduced-motion: reduce)`.
+- **Done when:** Jumping to the bottom with `End` shows content immediately, static text is visible with JS disabled, and `scan` (without `--do`) reports zero #38 findings.

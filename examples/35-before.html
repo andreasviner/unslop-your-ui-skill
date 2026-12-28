@@ -1,0 +1,18 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width">
+<title>Cooking classes</title>
+<link rel="stylesheet" href="style.css">
+<style>.row { position: relative; margin: 0 -12px; padding: 12px; border-radius: 6px } .row a { color: inherit; text-decoration: none } .row a::after { content: ""; position: absolute; inset: 0; border-radius: 6px } .row:hover { background: #eceef0 }
+  .row a:focus-visible { outline: none } .row a:focus-visible::after { outline: 2px solid #1b62d6; outline-offset: -2px }
+  .actions { justify-content: flex-start; align-items: center; gap: 16px } .button { display: inline-flex; align-items: center; text-decoration: none }</style>
+<main>
+  <header><h1>Cooking classes</h1><button class="primary">Book a class →</button></header>
+  <ul>
+    <li class="row"><div><h2><a href="#bread">Bread for beginners</a></h2><p class="muted">3 hours</p></div><span aria-hidden="true">›</span></li>
+    <li class="row"><div><h2><a href="#pasta">Fresh pasta</a></h2><p class="muted">2 hours</p></div><span aria-hidden="true">›</span></li>
+    <li class="row"><div><h2><a href="#pickles">Pickles and ferments</a></h2><p class="muted">4 hours</p></div><span aria-hidden="true">›</span></li>
+  </ul>
+  <div class="actions"><button>Ask a question →</button><a class="button" href="https://example.com/shop">Visit the shop →</a></div>
+</main>

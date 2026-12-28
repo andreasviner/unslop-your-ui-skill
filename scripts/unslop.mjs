@@ -7,6 +7,9 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, wri
 import { tmpdir } from 'node:os';
 import { basename, dirname, extname, join, resolve, sep } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
+import { review } from './review.mjs';
+
+export { review };
 
 const DETECT = readFileSync(join(dirname(fileURLToPath(import.meta.url)), 'detect.js'), 'utf8');
 export const RULES = {
@@ -28,16 +31,21 @@ const HELP = `Usage:
   unslop.mjs pages <page> <page> ... [options]      compare width, titles, rows, buttons and clock across pages
   unslop.mjs pages <url> --tabs <css> [options]     compare all tabs on one page
   unslop.mjs compare <before-dir> <after-dir>
+  unslop.mjs review <before-dir> <after-dir> [opt]  open a before/after review page (Accept, Reject, Notes)
 
 A page is a URL, optionally with steps: "http://localhost:3000 | text:Settings"
 
 Options:
-  --out <dir>        Where to write (default .unslop/<time>)
+  --out <dir>        Where to write (default .unslop/<time>; with review: path to review.html)
   --viewport <list>  Default 1440x900,390x844 (pages: 1440x900)
   --delay <ms>       Hold back images and API calls so loading states show (default 900, 0 = off)
   --do <steps>       Reach a state first, and film that instead of the first load. Steps separated by ";":
                      click:<css>  text:<visible label>  type:<css>=<value>  hover:<css>  press:<key>  wait:<ms>
   --tabs <css>       With pages: click each matching visible tab on one URL and compare width and look
+  --changes <file>   With review: JSON list of changes ({ id, rule, title, summary, files, deleted })
+  --port <n>         With review: local port to serve on (default: random free port)
+  --static           With review: write review.html and exit without starting a server
+  --no-open          With review: do not automatically open the browser
   --root <dir>       Folder to serve when the target is a file (default: the file's folder)
   --cdp <url>        Use a Chrome you already started with --remote-debugging-port (for signed-in pages)
 
@@ -582,10 +590,11 @@ if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1]
     for (let i = 0; i < rest.length; i++) {
       if (!rest[i].startsWith('--')) { args.push(rest[i]); continue; }
       const key = rest[i].slice(2);
-      if (!['out', 'viewport', 'delay', 'do', 'tabs', 'root', 'cdp'].includes(key) || rest[i + 1] === undefined) throw new Error(`Unknown or incomplete option --${key}\n\n${HELP}`);
+      if (['static', 'no-open'].includes(key)) { opt[key] = true; continue; }
+      if (!['out', 'viewport', 'delay', 'do', 'tabs', 'changes', 'port', 'root', 'cdp'].includes(key) || rest[i + 1] === undefined) throw new Error(`Unknown or incomplete option --${key}\n\n${HELP}`);
       opt[key] = rest[++i];
     }
-    if (typeof WebSocket === 'undefined') throw new Error(`Node 22 or newer is required (this is ${process.version}).`);
+    if (cmd !== 'review' && typeof WebSocket === 'undefined') throw new Error(`Node 22 or newer is required (this is ${process.version}).`);
     if (cmd === 'scan' && args.length === 1) {
       const { dir, report } = await scan(args[0], opt);
       // Only a summary here: the pictures should be looked at before the findings are read.
@@ -600,6 +609,10 @@ if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1]
       console.log(`\nLook at the clean pictures first, then read ${join(dir, 'report.md')}`);
     } else if (cmd === 'pages' && (args.length > 1 || (args.length === 1 && opt.tabs))) console.log((await pages(args, opt)).md);
     else if (cmd === 'compare' && args.length === 2) console.log(await compare(...args));
-    else { console.log(HELP); process.exitCode = cmd && cmd !== 'help' && cmd !== '--help' ? 1 : 0; }
+    else if (cmd === 'review' && args.length === 2) {
+      const res = await review(args[0], args[1], opt, RULES);
+      if (res.staticOnly) console.log(`Standalone review page written to ${res.htmlFile}`);
+      else console.log(`\nSaved decisions to ${res.decisionsFile}\n\n${res.md}`);
+    } else { console.log(HELP); process.exitCode = cmd && cmd !== 'help' && cmd !== '--help' ? 1 : 0; }
   } catch (e) { console.error(e.message); process.exitCode = 1; }
 }

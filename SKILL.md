@@ -16,9 +16,10 @@ Forty rules for removing AI-generated UI habits, run as a loop: **screenshot, ju
 
 ## Modes
 
-- **Fix** *(default)*: Run all 5 steps.
-- **Review**: Run steps 1 to 3, report findings, edit nothing.
-- **Build**: Read [references/real-app-patterns.md](references/real-app-patterns.md), build with the 40 rules in mind, then run steps 2 to 5.
+- **`unslop`** *(default)*: Run steps 1 to 5.
+- **`unslop review`**: Run steps 1 to 5, then step 6 to open a local before/after review website where the user clicks Accept, Reject, or adds Notes per change before you revert rejected items and apply notes.
+- **`unslop audit`**: Run steps 1 to 3, report findings, edit nothing.
+- **`unslop build`**: Read [references/real-app-patterns.md](references/real-app-patterns.md), build with the 40 rules in mind, then run steps 2 to 5.
 
 ## The 40 Rules
 
@@ -144,6 +145,22 @@ node <skill>/scripts/unslop.mjs compare .unslop/before .unslop/after
 **Done when:** Open `*-compare.png`, `*-clean.png`, and `*-load.png`. Confirm 0 measured findings at desktop and mobile, `CLS < 0.01` (target `0`), `maxModalDepth <= 1`, at most 1 shape-matched skeleton with zero false empty flash (and real empty state works when empty), row hover highlight verified, no obvious-action toasts (#32), specific error recovery (#33), right-aligned tabular numbers (#34), zero scroll fade-ins (#38), matching nested corners (#40), consistent width and shared look across `pages` (#29, #31), main flow clicked through with zero page JS errors, and passing project lint/typecheck/tests.
 
 **Keep the report short:** 1-sentence summary, compare image path, fixes by rule + file, **deleted items list**, intentional keeps with reasons, and open questions. Add `.unslop/` to `.gitignore` if missing; do not commit it.
+
+### 6. Interactive review page (`unslop review` mode)
+When the user wants to review changes visually and choose what to keep:
+1. Write `.unslop/changes.json` with one entry per change made (covering both measured and subjective rules):
+   ```json
+   [
+     { "id": "c1", "rule": 1, "title": "Removed colored left borders", "summary": "Dropped rainbow accents on order rows.", "files": ["src/Orders.tsx"], "deleted": ["left accent bar classes"] }
+   ]
+   ```
+2. Launch the local before/after review page:
+   ```bash
+   node <skill>/scripts/unslop.mjs review .unslop/before .unslop/after --changes .unslop/changes.json
+   ```
+   This writes a standalone `.unslop/after/review.html` (side-by-side, slider, load strip, desktop/mobile switch, plus Accept, Reject, and Note controls) and opens it on `127.0.0.1`. Pass `--static` if no local browser can connect; the user can still click **Copy feedback** and paste it back.
+3. Wait for the user to click **Finish review** (which saves `.unslop/after/review-decisions.json` and prints the summary).
+4. Keep every **Accepted** item, cleanly revert every **Rejected** item, apply every **Note**, and run a final `scan` to confirm the result.
 
 ## What Stays
 

@@ -1,7 +1,7 @@
 ---
 name: unslop-ui
 description: >-
-  Find and fix 30 AI-generated UI habits using headless Chrome screenshots,
+  Find and fix 30 AI-generated UI habits using headless browser screenshots,
   loading strips, interactive checks, and a two-pass review. Use when the user
   asks to unslop, de-slop, clean up, review, or polish a web UI, or when building
   new UI that should not look generated. Not for backend work or inventing a new
@@ -83,7 +83,7 @@ Thirty rules for removing AI-generated UI habits, run as a loop: **screenshot, j
 - List the states to check: loaded, loading, empty, error, open dialogs (#3), expanded scroll areas (#15), and sibling tabs/pages (#29).
 
 ### 2. Screenshot it
-Needs Node 22+ and Chrome, Chromium, or Edge (zero npm installs):
+Needs Node 22+ and Chrome, Chromium, Edge, Brave, or Firefox (zero npm installs):
 
 ```bash
 # Desktop + mobile clean/marked screenshots, loading strip, and report
@@ -97,7 +97,7 @@ node <skill>/scripts/unslop.mjs pages <url1> <url2> --out .unslop/before-pages
 node <skill>/scripts/unslop.mjs pages <url> --tabs ".tab-btn" --out .unslop/before-tabs
 ```
 
-Steps for `--do`: `click:<css>`, `text:<label>`, `type:<css>=<val>`, `hover:<css>`, `press:<key>`, `wait:<ms>` (separated by `;`). Never step through live actions that send, pay, delete, or publish. Use `--viewport 1440x900` on slow pages or `--delay 0` for quick static re-checks. For signed-in pages, start Chrome with `--remote-debugging-port=9222` and pass `--cdp http://127.0.0.1:9222`.
+Steps for `--do`: `click:<css>`, `text:<label>`, `type:<css>=<val>`, `hover:<css>`, `press:<key>`, `wait:<ms>` (separated by `;`). Never step through live actions that send, pay, delete, or publish. Use `--browser firefox` (or `chrome` / a binary path) to pick a specific browser, `--viewport 1440x900` on slow pages, or `--delay 0` for quick static re-checks. For signed-in pages, start Chrome or Firefox with `--remote-debugging-port=9222` and pass `--cdp http://127.0.0.1:9222`.
 
 If the script cannot run, take desktop, mobile, and throttled-load screenshots via Chrome DevTools MCP, Playwright, or `impeccable shot`. If nothing can take screenshots, work from source and say plainly that visual checks were not run.
 

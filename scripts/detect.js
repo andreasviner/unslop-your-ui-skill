@@ -13,27 +13,89 @@ window.__unslopWatch = function () {
   };
   const box = (r) => ({ x: Math.round(r.x), y: Math.round(r.y), w: Math.round(r.width), h: Math.round(r.height) });
 
+  let nativeShift = false;
   try {
-    new PerformanceObserver((list) => {
-      for (const e of list.getEntries()) {
-        log.shifts.push({
-          at: Math.round(performance.timeOrigin + e.startTime),
-          score: e.value,
-          afterInput: e.hadRecentInput,
-          moved: (e.sources || []).map((s) => {
-            const el = s.node && s.node.nodeType === 3 ? s.node.parentElement : s.node;
-            return {
-              el: name(el),
-              text: ((el && el.textContent) || '').trim().replace(/\s+/g, ' ').slice(0, 50),
-              interactive: !!(el && el.matches && (el.matches('a,button,input,select,textarea') || el.querySelector('a,button,input,select,textarea'))),
-              from: box(s.previousRect),
-              to: box(s.currentRect),
-            };
-          }),
-        });
-      }
-    }).observe({ type: 'layout-shift', buffered: true });
+    if (typeof PerformanceObserver !== 'undefined' && PerformanceObserver.supportedEntryTypes?.includes('layout-shift')) {
+      new PerformanceObserver((list) => {
+        for (const e of list.getEntries()) {
+          log.shifts.push({
+            at: Math.round(performance.timeOrigin + e.startTime),
+            score: e.value,
+            afterInput: e.hadRecentInput,
+            moved: (e.sources || []).map((s) => {
+              const el = s.node && s.node.nodeType === 3 ? s.node.parentElement : s.node;
+              return {
+                el: name(el),
+                text: ((el && el.textContent) || '').trim().replace(/\s+/g, ' ').slice(0, 50),
+                interactive: !!(el && el.matches && (el.matches('a,button,input,select,textarea') || el.querySelector('a,button,input,select,textarea'))),
+                from: box(s.previousRect),
+                to: box(s.currentRect),
+              };
+            }),
+          });
+        }
+      }).observe({ type: 'layout-shift', buffered: true });
+      nativeShift = true;
+    }
   } catch {}
+
+  // Fallback for engines without the Layout Instability API (Firefox): track geometry changes between samples.
+  let prevRects = new WeakMap(), lastW = innerWidth, lastH = innerHeight, lastInput = -Infinity;
+  if (!nativeShift) {
+    const markInput = () => { lastInput = performance.now(); };
+    for (const ev of ['pointerdown', 'mousedown', 'keydown', 'touchstart']) addEventListener(ev, markInput, { capture: true, passive: true });
+  }
+  const scrollOf = (el) => {
+    let x = scrollX, y = scrollY;
+    for (let p = el.parentElement; p && p !== document.documentElement; p = p.parentElement) { x += p.scrollLeft; y += p.scrollTop; }
+    return [x, y];
+  };
+  const trackShifts = () => {
+    if (nativeShift || !document.body) return;
+    if (document.readyState === 'loading' || [...document.querySelectorAll('link[rel="stylesheet"]')].some((l) => !l.sheet)) return;
+    if (innerWidth !== lastW || innerHeight !== lastH) { prevRects = new WeakMap(); lastW = innerWidth; lastH = innerHeight; }
+    const moved = [], seenDelta = new Map();
+    const animated = new Set((document.getAnimations?.() || []).map((a) => a.effect?.target).filter(Boolean));
+    for (const el of document.body.querySelectorAll('*')) {
+      if (/^(SCRIPT|STYLE|NOSCRIPT|TEMPLATE|BR)$/.test(el.tagName) || animated.has(el)) continue;
+      const r = el.getBoundingClientRect();
+      if (r.width < 2 || r.height < 2) continue;
+      const [sx, sy] = scrollOf(el);
+      const cur = { x: Math.round(r.x + sx), y: Math.round(r.y + sy), w: Math.round(r.width), h: Math.round(r.height), vx: Math.round(r.x), vy: Math.round(r.y) };
+      const prev = prevRects.get(el);
+      prevRects.set(el, cur);
+      if (!prev) continue;
+      const dx = cur.x - prev.x, dy = cur.y - prev.y;
+      if (Math.abs(dx) < 2 && Math.abs(dy) < 2) continue;
+      seenDelta.set(el, `${dx},${dy}`);
+      moved.push({ el, prev, cur, dx, dy });
+    }
+    const top = moved.filter(({ el, dx, dy }) => {
+      for (let p = el.parentElement; p && p !== document.body; p = p.parentElement) if (seenDelta.get(p) === `${dx},${dy}`) return false;
+      return true;
+    });
+    if (!top.length) return;
+    const viewArea = Math.max(1, innerWidth * innerHeight), viewMax = Math.max(1, innerWidth, innerHeight);
+    let area = 0, maxDist = 0;
+    for (const { prev, cur, dx, dy } of top) {
+      const x1 = Math.max(0, Math.min(prev.vx, cur.vx)), y1 = Math.max(0, Math.min(prev.vy, cur.vy));
+      const x2 = Math.min(innerWidth, Math.max(prev.vx + prev.w, cur.vx + cur.w)), y2 = Math.min(innerHeight, Math.max(prev.vy + prev.h, cur.vy + cur.h));
+      if (x2 > x1 && y2 > y1) area += (x2 - x1) * (y2 - y1);
+      maxDist = Math.max(maxDist, Math.abs(dx), Math.abs(dy));
+    }
+    log.shifts.push({
+      at: Date.now(),
+      score: Math.min(1, area / viewArea) * (maxDist / viewMax),
+      afterInput: performance.now() - lastInput < 500,
+      moved: top.slice(0, 10).map(({ el, prev, cur }) => ({
+        el: name(el),
+        text: (el.textContent || '').trim().replace(/\s+/g, ' ').slice(0, 50),
+        interactive: !!(el.matches && (el.matches('a,button,input,select,textarea') || el.querySelector('a,button,input,select,textarea'))),
+        from: { x: prev.vx, y: prev.vy, w: prev.w, h: prev.h },
+        to: { x: cur.vx, y: cur.vy, w: cur.w, h: cur.h },
+      })),
+    });
+  };
 
   const SKELETON = '[class*="skeleton" i],[class*="skel" i],[class*="shimmer" i],[class*="placeholder-glow" i],[class*="animate-pulse" i],[class*="loading-bar" i],[class*="loading-card" i],[data-skeleton],[data-slot="skeleton"]';
   const SPINNER = '[role="progressbar"]:not([aria-valuenow]),[class*="spinner" i],[class*="animate-spin" i],[class*="loader" i]';
@@ -46,6 +108,7 @@ window.__unslopWatch = function () {
 
   const sample = () => {
     if (!document.body) return;
+    trackShifts();
     const blocks = [];
     for (const el of document.querySelectorAll(SKELETON)) {
       if (!shown(el) || el.parentElement.closest(SKELETON)) continue;
@@ -85,7 +148,7 @@ window.__unslopWatch = function () {
   };
   let timer = setInterval(sample, 50);
   window.__unslopStop = () => { clearInterval(timer); sample(); return log; };
-  window.__unslopRestart = () => { log.shifts = []; log.phases = []; sample(); timer = setInterval(sample, 50); };
+  window.__unslopRestart = () => { clearInterval(timer); log.shifts = []; log.phases = []; prevRects = new WeakMap(); lastW = innerWidth; lastH = innerHeight; sample(); timer = setInterval(sample, 50); };
 };
 
 window.__unslopDetect = function () {

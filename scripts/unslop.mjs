@@ -1,10 +1,10 @@
 #!/usr/bin/env node
 // Screenshots a page, records how it loads, and lists candidate problems for the 30 rules.
-// No dependencies: needs Node 22+ and an installed Chrome, Chromium or Edge.
+// No dependencies: needs Node 22+ and an installed Chrome, Chromium, Edge, Brave, or Firefox.
 import { spawn } from 'node:child_process';
 import { createServer } from 'node:http';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { homedir, tmpdir } from 'node:os';
 import { basename, dirname, extname, join, resolve, sep } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 
@@ -36,42 +36,87 @@ Options:
                      click:<css>  text:<visible label>  type:<css>=<value>  hover:<css>  press:<key>  wait:<ms>
   --tabs <css>       With pages: click each matching visible tab on one URL and compare widths
   --root <dir>       Folder to serve when the target is a file (default: the file's folder)
-  --cdp <url>        Use a Chrome you already started with --remote-debugging-port (for signed-in pages)
+  --browser <name>   Browser to use: chrome, firefox, or a binary path (auto-detects by default)
+  --cdp <url>        Use a browser already started with --remote-debugging-port (Chrome CDP or Firefox BiDi)
 
-Environment: CHROME_PATH (or CHROME_BIN), UNSLOP_CHROME_ARGS (for example "--no-sandbox" in a container)`;
+Environment: UNSLOP_BROWSER, CHROME_PATH (or CHROME_BIN), FIREFOX_PATH (or FIREFOX_BIN),
+             UNSLOP_CHROME_ARGS (e.g. "--no-sandbox"), UNSLOP_FIREFOX_ARGS`;
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+const KEYS = { Escape: 27, Enter: 13, Tab: 9, ArrowDown: 40, ArrowUp: 38, ArrowLeft: 37, ArrowRight: 39, Backspace: 8, Delete: 46, Space: 32 };
+const BIDI_KEYS = { Escape: '\uE00C', Enter: '\uE007', Tab: '\uE004', ArrowDown: '\uE015', ArrowUp: '\uE013', ArrowLeft: '\uE012', ArrowRight: '\uE014', Backspace: '\uE003', Delete: '\uE017', Space: ' ' };
 
-// ---------- Chrome ----------
-function findChrome() {
+// ---------- Browser discovery ----------
+function findChromeBin() {
   const local = process.env.LOCALAPPDATA || '', pf = process.env.PROGRAMFILES || 'C:\\Program Files', pf86 = process.env['PROGRAMFILES(X86)'] || 'C:\\Program Files (x86)';
   const fixed = [
     process.env.CHROME_PATH || process.env.CHROME_BIN,
-    '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome', '/Applications/Chromium.app/Contents/MacOS/Chromium', '/Applications/Microsoft Edge.app/Contents/MacOS/Microsoft Edge',
-    ...[pf, pf86, local].flatMap((d) => [join(d, 'Google/Chrome/Application/chrome.exe'), join(d, 'Microsoft/Edge/Application/msedge.exe')]),
+    '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome', '/Applications/Chromium.app/Contents/MacOS/Chromium',
+    '/Applications/Microsoft Edge.app/Contents/MacOS/Microsoft Edge', '/Applications/Brave Browser.app/Contents/MacOS/Brave Browser',
+    ...[pf, pf86, local].flatMap((d) => [join(d, 'Google/Chrome/Application/chrome.exe'), join(d, 'Microsoft/Edge/Application/msedge.exe'), join(d, 'BraveSoftware/Brave-Browser/Application/brave.exe')]),
   ];
   const onPath = (process.env.PATH || '').split(process.platform === 'win32' ? ';' : ':')
-    .flatMap((d) => ['google-chrome', 'google-chrome-stable', 'chromium', 'chromium-browser', 'microsoft-edge'].map((n) => join(d, n)));
-  const found = [...fixed, ...onPath].find((p) => p && existsSync(p));
-  if (!found) throw new Error('No Chrome, Chromium or Edge found. Set CHROME_PATH.');
-  return found;
+    .flatMap((d) => ['google-chrome', 'google-chrome-stable', 'chromium', 'chromium-browser', 'microsoft-edge', 'brave-browser', 'brave'].map((n) => join(d, n)));
+  return [...fixed, ...onPath].find((p) => p && existsSync(p));
 }
 
-export async function openBrowser(cdp) {
-  let proc, profile, endpoint;
+function findFirefoxBin() {
+  const local = process.env.LOCALAPPDATA || '', pf = process.env.PROGRAMFILES || 'C:\\Program Files', pf86 = process.env['PROGRAMFILES(X86)'] || 'C:\\Program Files (x86)';
+  const fixed = [
+    process.env.FIREFOX_PATH || process.env.FIREFOX_BIN,
+    '/Applications/Firefox.app/Contents/MacOS/firefox', '/Applications/Firefox Developer Edition.app/Contents/MacOS/firefox', '/Applications/Firefox Nightly.app/Contents/MacOS/firefox',
+    ...[pf, pf86, local].flatMap((d) => [join(d, 'Mozilla Firefox/firefox.exe'), join(d, 'Firefox Developer Edition/firefox.exe'), join(d, 'Firefox Nightly/firefox.exe')]),
+  ];
+  const onPath = (process.env.PATH || '').split(process.platform === 'win32' ? ';' : ':')
+    .flatMap((d) => ['firefox', 'firefox-esr', 'firefox-developer-edition', 'firefox-nightly'].map((n) => join(d, n)));
+  return [...fixed, ...onPath].find((p) => p && existsSync(p));
+}
+
+function findBrowser(want) {
+  const spec = want || process.env.UNSLOP_BROWSER;
+  if (spec) {
+    if (/^(chrome|chromium|edge|brave)$/i.test(spec)) {
+      const bin = findChromeBin();
+      if (!bin) throw new Error('No Chrome, Chromium, Edge or Brave found. Set CHROME_PATH.');
+      return { engine: 'chrome', bin };
+    }
+    if (/^firefox$/i.test(spec)) {
+      const bin = findFirefoxBin();
+      if (!bin) throw new Error('No Firefox found. Set FIREFOX_PATH.');
+      return { engine: 'firefox', bin };
+    }
+    if (existsSync(spec)) return { engine: /firefox|librewolf|waterfox|zen/i.test(basename(spec)) ? 'firefox' : 'chrome', bin: spec };
+    throw new Error(`Browser "${spec}" not found. Pass chrome, firefox, or an executable path.`);
+  }
+  if (process.env.CHROME_PATH || process.env.CHROME_BIN) {
+    const bin = findChromeBin();
+    if (bin) return { engine: 'chrome', bin };
+  }
+  if (process.env.FIREFOX_PATH || process.env.FIREFOX_BIN) {
+    const bin = findFirefoxBin();
+    if (bin) return { engine: 'firefox', bin };
+  }
+  const chrome = findChromeBin();
+  if (chrome) return { engine: 'chrome', bin: chrome };
+  const firefox = findFirefoxBin();
+  if (firefox) return { engine: 'firefox', bin: firefox };
+  throw new Error('No Chrome, Chromium, Edge, Brave or Firefox found. Set CHROME_PATH or FIREFOX_PATH.');
+}
+
+// ---------- Chrome (CDP) ----------
+async function openChrome(bin, endpoint) {
+  let proc, profile;
   const drop = () => {
     // Chrome's helpers outlive it for a moment and write to the profile, so end the whole group before deleting.
-    if (proc?.pid) try { process.kill(-proc.pid, 'SIGKILL'); } catch { proc.kill('SIGKILL'); }
+    if (proc?.pid) try { process.kill(-proc.pid, 'SIGKILL'); } catch { try { proc.kill('SIGKILL'); } catch {} }
     if (profile) try { rmSync(profile, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 }); } catch {}
   };
   const interrupted = () => { drop(); process.exit(130); };
-  if (cdp) {
-    endpoint = (await (await fetch(new URL('/json/version', cdp))).json()).webSocketDebuggerUrl;
-  } else {
+  if (!endpoint) {
     profile = mkdtempSync(join(tmpdir(), 'unslop-'));
     const extraArgs = (process.env.UNSLOP_CHROME_ARGS || '').split(' ').filter(Boolean);
     const launch = (more = []) => new Promise((ok, fail) => {
-      proc = spawn(findChrome(), [
+      proc = spawn(bin, [
         '--headless=new', '--remote-debugging-port=0', `--user-data-dir=${profile}`, '--no-first-run', '--no-default-browser-check',
         // Without a screen Chrome reports no mouse, and styles inside @media (hover: hover) would never apply.
         '--blink-settings=primaryHoverType=2,availableHoverTypes=2,primaryPointerType=4,availablePointerTypes=4',
@@ -116,19 +161,62 @@ export async function openBrowser(cdp) {
     ws.send(JSON.stringify({ id: key, method, params, sessionId }));
   });
   return {
+    engine: 'chrome',
     async tab() {
       // A tab behind another tab paints no frames, so Chrome reports no layout shifts for it. Give each its own window.
       const { targetId } = await send('Target.createTarget', { url: 'about:blank', newWindow: true });
       const { sessionId } = await send('Target.attachToTarget', { targetId, flatten: true });
       listeners.set(sessionId, []);
+      const cdpSend = (method, params, limit) => send(method, params, sessionId, limit);
+      const on = (fn) => listeners.get(sessionId).push(fn);
+      let mainFrame;
       const tab = {
-        send: (method, params, limit) => send(method, params, sessionId, limit),
-        on: (fn) => listeners.get(sessionId).push(fn),
         async eval(expression) {
-          const r = await tab.send('Runtime.evaluate', { expression, awaitPromise: true, returnByValue: true });
+          const r = await cdpSend('Runtime.evaluate', { expression, awaitPromise: true, returnByValue: true });
           if (r.exceptionDetails) throw new Error(r.exceptionDetails.exception?.description || r.exceptionDetails.text);
           return r.result.value;
         },
+        async resize(width, height, mobile = false) {
+          await cdpSend('Emulation.setDeviceMetricsOverride', { width, height, deviceScaleFactor: 1, mobile });
+          if (mobile) await cdpSend('Emulation.setTouchEmulationEnabled', { enabled: true });
+        },
+        preload: (source) => cdpSend('Page.addScriptToEvaluateOnNewDocument', { source }),
+        async navigate(url) {
+          await cdpSend('Page.enable');
+          const nav = await cdpSend('Page.navigate', { url });
+          if (nav.errorText) throw new Error(`Could not open ${url}: ${nav.errorText}. Is the dev server running?`);
+        },
+        async prepare({ delay, onLoad, onStatus, onRequestStart, onRequestEnd, onError }) {
+          on((method, p) => {
+            if (method === 'Fetch.requestPaused') setTimeout(() => cdpSend('Fetch.continueRequest', { requestId: p.requestId }).catch(() => {}), delay);
+            if (method === 'Network.requestWillBeSent' && !['EventSource', 'WebSocket', 'Ping'].includes(p.type) && (!mainFrame || p.frameId === mainFrame)) onRequestStart(p.requestId);
+            if (method === 'Network.loadingFinished' || method === 'Network.loadingFailed') onRequestEnd(p.requestId);
+            if (method === 'Network.responseReceived' && p.type === 'Document' && p.frameId === mainFrame) onStatus(p.response.status);
+            if (method === 'Page.loadEventFired') onLoad();
+            if (method === 'Page.javascriptDialogOpening') cdpSend('Page.handleJavaScriptDialog', { accept: false }).catch(() => {});
+            if (method === 'Runtime.exceptionThrown') onError((p.exceptionDetails?.exception?.description || p.exceptionDetails?.text || 'unknown').split('\n')[0]);
+          });
+          await Promise.all(['Page.enable', 'Runtime.enable', 'Network.enable'].map((m) => cdpSend(m)));
+          mainFrame = (await cdpSend('Page.getFrameTree')).frameTree.frame.id;
+          await cdpSend('Network.setCacheDisabled', { cacheDisabled: true });
+          if (delay) await cdpSend('Fetch.enable', { patterns: ['Image', 'XHR', 'Fetch'].map((resourceType) => ({ resourceType })) });
+        },
+        async screenshot({ format = 'png', quality, clip, beyond = false, limit = 20000 } = {}) {
+          const params = { format };
+          if (quality !== undefined) params.quality = quality;
+          if (beyond) params.captureBeyondViewport = true;
+          if (clip) params.clip = { ...clip, scale: 1 };
+          return (await cdpSend('Page.captureScreenshot', params, limit)).data;
+        },
+        mouseMove: (x, y) => cdpSend('Input.dispatchMouseEvent', { type: 'mouseMoved', x, y }),
+        async mouseClick(x, y) {
+          await cdpSend('Input.dispatchMouseEvent', { type: 'mouseMoved', x, y });
+          for (const type of ['mousePressed', 'mouseReleased']) await cdpSend('Input.dispatchMouseEvent', { type, x, y, button: 'left', clickCount: 1 });
+        },
+        async keyPress(key) {
+          for (const type of ['keyDown', 'keyUp']) await cdpSend('Input.dispatchKeyEvent', { type, key, code: key, windowsVirtualKeyCode: KEYS[key] || 0 });
+        },
+        insertText: (text) => cdpSend('Input.insertText', { text }),
         close: () => { listeners.delete(sessionId); return send('Target.closeTarget', { targetId }).catch(() => {}); },
       };
       return tab;
@@ -144,6 +232,175 @@ export async function openBrowser(cdp) {
       ws.close();
     },
   };
+}
+
+// ---------- Firefox (WebDriver BiDi) ----------
+async function openFirefox(bin, endpoint) {
+  let proc, profile;
+  const drop = () => {
+    if (proc?.pid) try { proc.kill('SIGKILL'); } catch {}
+    if (profile) try { rmSync(profile, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 }); } catch {}
+  };
+  const interrupted = () => { drop(); process.exit(130); };
+  if (!endpoint) {
+    // Snap-packaged Firefox on Ubuntu cannot access /tmp; place the profile inside snap's cache when present.
+    const snapCommon = process.platform === 'linux' ? join(homedir(), 'snap', 'firefox', 'common') : '';
+    const base = snapCommon && existsSync(snapCommon) ? join(snapCommon, '.cache') : tmpdir();
+    mkdirSync(base, { recursive: true });
+    profile = mkdtempSync(join(base, 'unslop-ff-'));
+    writeFileSync(join(profile, 'user.js'), [
+      'user_pref("widget.gtk.overlay-scrollbars.enabled", false);',
+      'user_pref("ui.useOverlayScrollbars", 0);',
+      'user_pref("toolkit.telemetry.enabled", false);',
+      'user_pref("datareporting.healthreport.uploadEnabled", false);',
+      'user_pref("browser.startup.homepage_override.mstone", "ignore");',
+      'user_pref("browser.shell.checkDefaultBrowser", false);',
+      'user_pref("media.volume_scale", "0.0");',
+    ].join('\n'));
+    const extraArgs = (process.env.UNSLOP_FIREFOX_ARGS || '').split(' ').filter(Boolean);
+    endpoint = await new Promise((ok, fail) => {
+      proc = spawn(bin, ['--headless', '--remote-debugging-port', '0', '--profile', profile, '--no-remote', ...extraArgs], { stdio: ['ignore', 'pipe', 'pipe'] });
+      let out = '';
+      const timer = setTimeout(() => fail(new Error('Firefox did not start within 20s.\n' + out)), 20000);
+      const onData = (d) => {
+        out += d;
+        const m = out.match(/WebDriver BiDi listening on (ws:\/\/\S+)/);
+        if (m) { clearTimeout(timer); ok(m[1] + '/session'); }
+      };
+      proc.stdout.on('data', onData);
+      proc.stderr.on('data', onData);
+      proc.on('error', (e) => { clearTimeout(timer); fail(e); });
+      proc.on('exit', (code) => { clearTimeout(timer); fail(new Error(`Firefox exited with code ${code}.\n${out}`)); });
+    });
+    proc.removeAllListeners('error');
+    proc.on('error', () => {}); // Snap confinement can emit EACCES on kill after browser.close
+    for (const s of ['SIGINT', 'SIGTERM']) process.once(s, interrupted);
+  }
+  const ws = new WebSocket(endpoint.endsWith('/session') ? endpoint : endpoint.replace(/\/$/, '') + '/session');
+  await new Promise((ok, fail) => { ws.onopen = ok; ws.onerror = () => fail(new Error('Could not connect to ' + endpoint)); });
+  let id = 0;
+  const waiting = new Map(), listeners = new Map();
+  ws.onmessage = ({ data }) => {
+    const m = JSON.parse(data);
+    if (m.id) {
+      const w = waiting.get(m.id);
+      waiting.delete(m.id);
+      if (m.type === 'error') w?.fail(new Error(`${w.method}: ${m.message || m.error}`)); else w?.ok(m.result);
+    } else if (m.type === 'event') {
+      const ctx = m.params?.context || m.params?.source?.context;
+      for (const fn of listeners.get(ctx) || []) fn(m.method, m.params);
+    }
+  };
+  ws.onclose = () => { for (const w of waiting.values()) w.fail(new Error('Firefox closed the connection')); waiting.clear(); };
+  const send = (method, params = {}, limit = 20000) => new Promise((ok, fail) => {
+    const key = ++id;
+    const timer = setTimeout(() => { waiting.delete(key); fail(new Error(`${method} got no answer from Firefox in ${limit / 1000}s`)); }, limit);
+    const done = (fn) => (value) => { clearTimeout(timer); fn(value); };
+    waiting.set(key, { ok: done(ok), fail: done(fail), method });
+    ws.send(JSON.stringify({ id: key, method, params }));
+  });
+  await send('session.new', { capabilities: {} });
+  await send('session.subscribe', {
+    events: ['browsingContext.load', 'browsingContext.userPromptOpened', 'network.beforeRequestSent', 'network.responseCompleted', 'network.fetchError', 'log.entryAdded'],
+  });
+  return {
+    engine: 'firefox',
+    async tab() {
+      const { context } = await send('browsingContext.create', { type: 'window' });
+      listeners.set(context, []);
+      const on = (fn) => listeners.get(context).push(fn);
+      const tab = {
+        async eval(expression) {
+          const r = await send('script.evaluate', {
+            expression: `(async()=>{const __v=await (${expression});return __v===undefined?'__UNSLOP_UNDEF__':JSON.stringify(__v)})()`,
+            target: { context }, awaitPromise: true, resultOwnership: 'none',
+          });
+          if (r.type === 'exception') throw new Error(r.exceptionDetails?.text || 'Script evaluation failed');
+          const val = r.result?.value;
+          return val === '__UNSLOP_UNDEF__' || val === undefined ? undefined : JSON.parse(val);
+        },
+        resize: (width, height) => send('browsingContext.setViewport', { context, viewport: { width, height }, devicePixelRatio: 1 }),
+        preload: (source) => send('script.addPreloadScript', { functionDeclaration: `() => {\n${source}\n}`, contexts: [context] }),
+        async navigate(url) {
+          await send('browsingContext.navigate', { context, url, wait: 'none' });
+        },
+        async prepare({ delay, onLoad, onStatus, onRequestStart, onRequestEnd, onError, onNavError }) {
+          on((method, p) => {
+            if (method === 'browsingContext.userPromptOpened') send('browsingContext.handleUserPrompt', { context, accept: false }).catch(() => {});
+            if (method === 'browsingContext.load') onLoad();
+            if (method === 'network.beforeRequestSent') {
+              const reqId = p.request?.request, dest = p.request?.destination ?? '', url = p.request?.url || '';
+              if (p.isBlocked) {
+                const hold = delay && (dest === 'image' || dest === '') && !/\/favicon\.ico($|\?)/i.test(url);
+                if (hold) setTimeout(() => send('network.continueRequest', { request: reqId }).catch(() => {}), delay);
+                else send('network.continueRequest', { request: reqId }).catch(() => {});
+              }
+              if (reqId) onRequestStart(reqId);
+            }
+            if (method === 'network.responseCompleted') {
+              if (p.request?.request) onRequestEnd(p.request.request);
+              if (p.request?.destination === 'document' && p.response?.status) onStatus(p.response.status);
+            }
+            if (method === 'network.fetchError') {
+              if (p.request?.request) onRequestEnd(p.request.request);
+              if (p.request?.destination === 'document' && p.errorText) onNavError?.(p.errorText);
+            }
+            if (method === 'log.entryAdded' && p.type === 'javascript' && p.level === 'error') onError((p.text || 'unknown').split('\n')[0]);
+          });
+          await send('network.setCacheBehavior', { cacheBehavior: 'bypass', contexts: [context] });
+          if (delay) await send('network.addIntercept', { phases: ['beforeRequestSent'], contexts: [context] });
+        },
+        async screenshot({ format = 'png', quality, clip, beyond = false, limit = 20000 } = {}) {
+          const params = { context, origin: beyond ? 'document' : 'viewport', format: format === 'jpeg' ? { type: 'image/jpeg', quality: (quality ?? 60) / 100 } : { type: 'image/png' } };
+          if (clip) params.clip = { type: 'box', x: clip.x, y: clip.y, width: clip.width, height: clip.height };
+          return (await send('browsingContext.captureScreenshot', params, limit)).data;
+        },
+        mouseMove: (x, y) => send('input.performActions', { context, actions: [{ type: 'pointer', id: 'mouse', parameters: { pointerType: 'mouse' }, actions: [{ type: 'pointerMove', x: Math.round(x), y: Math.round(y), origin: 'viewport' }] }] }),
+        mouseClick: (x, y) => send('input.performActions', { context, actions: [{ type: 'pointer', id: 'mouse', parameters: { pointerType: 'mouse' }, actions: [{ type: 'pointerMove', x: Math.round(x), y: Math.round(y), origin: 'viewport' }, { type: 'pointerDown', button: 0 }, { type: 'pointerUp', button: 0 }] }] }),
+        keyPress(key) {
+          const value = BIDI_KEYS[key] || key;
+          return send('input.performActions', { context, actions: [{ type: 'key', id: 'keyboard', actions: [{ type: 'keyDown', value }, { type: 'keyUp', value }] }] });
+        },
+        insertText(text) {
+          const actions = [...text].flatMap((value) => [{ type: 'keyDown', value }, { type: 'keyUp', value }]);
+          return actions.length ? send('input.performActions', { context, actions: [{ type: 'key', id: 'keyboard', actions }] }) : Promise.resolve();
+        },
+        close: () => { listeners.delete(context); return send('browsingContext.close', { context }).catch(() => {}); },
+      };
+      return tab;
+    },
+    async close() {
+      if (proc) {
+        const gone = new Promise((r) => proc.once('exit', r));
+        await Promise.race([send('browser.close').catch(() => {}), sleep(2000)]);
+        await Promise.race([gone, sleep(3000)]);
+        drop();
+        for (const s of ['SIGINT', 'SIGTERM']) process.off(s, interrupted);
+      }
+      ws.close();
+    },
+  };
+}
+
+export async function openBrowser(cdpOrOpt) {
+  const opt = typeof cdpOrOpt === 'string' ? { cdp: cdpOrOpt } : (cdpOrOpt || {});
+  if (opt.cdp) {
+    if (/^wss?:/i.test(opt.cdp)) {
+      if (/\/session\/?$/i.test(opt.cdp) || /^firefox$/i.test(opt.browser || '')) return openFirefox(null, opt.cdp);
+      return openChrome(null, opt.cdp);
+    }
+    try {
+      const res = await fetch(new URL('/json/version', opt.cdp));
+      if (res.ok) {
+        const json = await res.json();
+        if (json.webSocketDebuggerUrl) return openChrome(null, json.webSocketDebuggerUrl);
+      }
+    } catch {}
+    const wsUrl = opt.cdp.replace(/^http/i, 'ws').replace(/\/$/, '') + '/session';
+    return openFirefox(null, wsUrl);
+  }
+  const { engine, bin } = findBrowser(opt.browser);
+  return engine === 'firefox' ? openFirefox(bin) : openChrome(bin);
 }
 
 // ---------- Static server, so local files behave like a site ----------
@@ -163,16 +420,11 @@ export async function serve(root) {
 }
 
 // ---------- Scan ----------
-const KEYS = { Escape: 27, Enter: 13, Tab: 9, ArrowDown: 40, ArrowUp: 38 };
 async function act(tab, steps) {
   for (const step of (steps || '').split(';').map((s) => s.trim()).filter(Boolean)) {
     const [, verb, arg] = step.match(/^(\w+):([\s\S]*)$/) || [];
     if (verb === 'wait') { await sleep(+arg); continue; }
-    if (verb === 'press') {
-      for (const type of ['keyDown', 'keyUp']) await tab.send('Input.dispatchKeyEvent', { type, key: arg, code: arg, windowsVirtualKeyCode: KEYS[arg] || 0 });
-      await sleep(300);
-      continue;
-    }
+    if (verb === 'press') { await tab.keyPress(arg); await sleep(300); continue; }
     if (!['click', 'text', 'hover', 'type', 'nth'].includes(verb)) throw new Error(`Unknown step "${step}"`);
     const cut = ['type', 'nth'].includes(verb) ? arg.lastIndexOf('=') : arg.length;
     const target = arg.slice(0, cut);
@@ -184,9 +436,9 @@ async function act(tab, steps) {
     const at = await tab.eval(`(()=>{const e=${find};if(!e)return null;e.scrollIntoView({block:'center',behavior:'instant'});const r=e.getBoundingClientRect();return{x:r.x+r.width/2,y:r.y+r.height/2}})()`);
     if (!at) throw new Error(`Step "${step}" matched nothing on the page`);
     tab.mouse = at;
-    await tab.send('Input.dispatchMouseEvent', { type: 'mouseMoved', ...at });
-    if (verb !== 'hover') for (const type of ['mousePressed', 'mouseReleased']) await tab.send('Input.dispatchMouseEvent', { type, ...at, button: 'left', clickCount: 1 });
-    if (verb === 'type') await tab.send('Input.insertText', { text: arg.slice(cut + 1) });
+    if (verb === 'hover') await tab.mouseMove(at.x, at.y);
+    else await tab.mouseClick(at.x, at.y);
+    if (verb === 'type') await tab.insertText(arg.slice(cut + 1));
     await sleep(450);
   }
 }
@@ -198,33 +450,31 @@ async function hoverChange(tab, i) {
     return {fill:get(['backgroundColor','backgroundImage','boxShadow','borderTopColor','outlineColor','outlineStyle','opacity','transform']),text:get(['color','textDecorationLine'])}})()`;
   const at = await tab.eval(`(()=>{const e=document.querySelector('[data-unslop-hover="${i}"]');window.__unslopKeep=[];for(let p=e.parentElement;p;p=p.parentElement)__unslopKeep.push([p,p.scrollLeft,p.scrollTop]);e.scrollIntoView({block:'center',behavior:'instant'});const r=e.getBoundingClientRect(),h=(e.querySelector('h1,h2,h3,h4,h5,b,strong,a[href]')||e).getBoundingClientRect(),spots=[{x:h.x+Math.min(h.width/2,40),y:h.y+h.height/2}];for(const f of [.5,.3,.7,.1,.9])for(const g of [.5,.3,.7])spots.push({x:r.x+r.width*f,y:r.y+r.height*g});return spots.find(({x,y})=>{const t=document.elementFromPoint(x,y);return t&&e.contains(t)&&(t.closest('a[href],button,[role="button"],[role="link"],[onclick]')||getComputedStyle(t).cursor==='pointer')})})()`);
   if (!at) return 'fill'; // something covers the row, so it cannot be tested
-  await tab.send('Input.dispatchMouseEvent', { type: 'mouseMoved', x: 1, y: 1 });
+  await tab.mouseMove(1, 1);
   await sleep(250);
   const before = await tab.eval(look);
-  await tab.send('Input.dispatchMouseEvent', { type: 'mouseMoved', ...at });
+  await tab.mouseMove(at.x, at.y);
   await sleep(350);
   const after = await tab.eval(look);
-  await tab.send('Input.dispatchMouseEvent', { type: 'mouseMoved', x: 1, y: 1 });
-  await tab.eval(`document.querySelector('[data-unslop-hover="${i}"]')?.removeAttribute('data-unslop-hover');for(const [p,left,top] of __unslopKeep)p.scrollTo({left,top,behavior:'instant'})`);
+  await tab.mouseMove(1, 1);
+  await tab.eval(`(()=>{document.querySelector('[data-unslop-hover="${i}"]')?.removeAttribute('data-unslop-hover');for(const [p,left,top] of __unslopKeep)p.scrollTo({left,top,behavior:'instant'})})()`);
   if (!before || !after) return 'fill';
   return before.fill !== after.fill ? 'fill' : before.text !== after.text ? 'text' : 'none';
 }
 
 const TILE = 1800;
 
-// To photograph a tall page, make the window as tall as the page. Chrome can also capture past the window, but that drops
-// every scrollbar and redraws the whole page for each tile, about ten times slower. It is the fallback for pages that
-// size things by window height or have been scrolled, because those would change in a taller window.
+// To photograph a tall page, make the window as tall as the page. Capturing past the window drops scrollbars
+// and redraws the whole page for each tile, so it is the fallback for vh-sized or scrolled pages.
 async function stretch(tab, width, height, tall) {
-  const resize = (h) => tab.send('Emulation.setDeviceMetricsOverride', { width, height: h, deviceScaleFactor: 1, mobile: width < 700 });
   const layout = `(()=>{const o=[];for(const e of document.body.querySelectorAll('*'))if(e.offsetParent&&(e.offsetTop||e.offsetHeight))o.push(e.offsetTop+','+e.offsetHeight);return scrollY+'|'+o.join()})()`;
   if (tall <= height) return false;
   const before = await tab.eval(layout);
   if (!before.startsWith('0|')) return true;
-  await resize(tall);
+  await tab.resize(width, tall, width < 700);
   await sleep(150);
   if (await tab.eval(layout) === before) return false;
-  await resize(height);
+  await tab.resize(width, height, width < 700);
   await sleep(150);
   return true;
 }
@@ -232,7 +482,7 @@ async function stretch(tab, width, height, tall) {
 async function shoot(tab, dir, stem, width, height, beyond) {
   const files = [];
   for (let y = 0, i = 1; y < Math.min(height, TILE * 8); y += TILE, i++) {
-    const { data } = await tab.send('Page.captureScreenshot', { format: 'png', captureBeyondViewport: beyond, clip: { x: 0, y, width, height: Math.min(TILE, height - y), scale: 1 } });
+    const data = await tab.screenshot({ format: 'png', beyond, clip: { x: 0, y, width, height: Math.min(TILE, height - y) } });
     const file = `${stem}${height > TILE ? '-' + i : ''}.png`;
     writeFileSync(join(dir, file), Buffer.from(data, 'base64'));
     files.push(file);
@@ -244,7 +494,7 @@ async function shoot(tab, dir, stem, width, height, beyond) {
 async function mark(browser, dir, clean, width, findings) {
   const tab = await browser.tab(), files = [];
   try {
-    await tab.send('Emulation.setDeviceMetricsOverride', { width, height: TILE, deviceScaleFactor: 1, mobile: false });
+    await tab.resize(width, TILE, false);
     for (const [n, file] of clean.entries()) {
       const spot = (f) => f.boxes[0] && [f.boxes[0].x, f.boxes[0].y, f.boxes[0].w].join();
       const ids = (f) => findings.filter((o) => spot(o) === spot(f)).map((o) => o.id).join(' '); // two findings, one element
@@ -254,7 +504,7 @@ async function mark(browser, dir, clean, width, findings) {
       })).join('');
       const html = `<body style="margin:0;overflow:hidden"><img style="display:block" src="data:image/png;base64,${readFileSync(join(dir, file)).toString('base64')}">${boxes}`;
       const height = await tab.eval(`(async()=>{document.documentElement.innerHTML=${JSON.stringify(html)};const i=document.images[0];await i.decode();return i.naturalHeight})()`);
-      const { data } = await tab.send('Page.captureScreenshot', { format: 'png', clip: { x: 0, y: 0, width, height, scale: 1 } });
+      const data = await tab.screenshot({ format: 'png', clip: { x: 0, y: 0, width, height } });
       files.push(file.replace('-clean', '-marked'));
       writeFileSync(join(dir, files.at(-1)), Buffer.from(data, 'base64'));
     }
@@ -267,11 +517,11 @@ async function sheet(browser, cells, file, cellWidth, columns) {
   const tab = await browser.tab();
   try {
     const width = columns * (cellWidth + 16) + 16;
-    await tab.send('Emulation.setDeviceMetricsOverride', { width, height: 600, deviceScaleFactor: 1, mobile: false });
+    await tab.resize(width, 600, false);
     const html = `<body style="margin:16px;background:#888;display:grid;grid-template-columns:repeat(${columns},${cellWidth}px);gap:16px;align-items:start;font:600 15px system-ui">${cells.map((c) => `<figure style="margin:0;background:#fff"><figcaption style="padding:6px 8px">${c.label.replace(/</g, '&lt;')}</figcaption><div style="position:relative"><img style="display:block;width:100%" src="${c.src}">${(c.lines || []).map((x) => `<i style="position:absolute;top:0;bottom:0;left:${x}px;border-left:1px dashed #e6007a"></i>`).join('')}</div></figure>`).join('')}`;
     await tab.eval(`(async()=>{document.documentElement.innerHTML=${JSON.stringify(html)};await Promise.all([...document.images].map(i=>i.decode().catch(()=>{})))})()`);
     const height = await tab.eval('document.documentElement.scrollHeight');
-    const { data } = await tab.send('Page.captureScreenshot', { format: 'png', captureBeyondViewport: true, clip: { x: 0, y: 0, width, height, scale: 1 } });
+    const data = await tab.screenshot({ format: 'png', beyond: true, clip: { x: 0, y: 0, width, height } });
     writeFileSync(file, Buffer.from(data, 'base64'));
   } finally { await tab.close(); }
 }
@@ -282,23 +532,18 @@ export async function scanView(browser, url, { width, height, dir, delay = 900, 
     const pending = new Map();
     // Workers and cross-origin frames finish in another process and never report back, so silence counts as done.
     const busy = () => [...pending.values()].some((t) => Date.now() - t < delay + 5000);
-    let loaded = false, status = 0, mainFrame, lastNet = Date.now();
-    tab.on((method, p) => {
-      if (method === 'Fetch.requestPaused') setTimeout(() => tab.send('Fetch.continueRequest', { requestId: p.requestId }).catch(() => {}), delay);
-      if (method === 'Network.requestWillBeSent' && !['EventSource', 'WebSocket', 'Ping'].includes(p.type) && (!mainFrame || p.frameId === mainFrame)) { pending.set(p.requestId, Date.now()); lastNet = Date.now(); }
-      if (method === 'Network.loadingFinished' || method === 'Network.loadingFailed') { pending.delete(p.requestId); lastNet = Date.now(); }
-      if (method === 'Network.responseReceived' && p.type === 'Document' && p.frameId === mainFrame) status = p.response.status;
-      if (method === 'Page.loadEventFired') loaded = true;
-      if (method === 'Page.javascriptDialogOpening') tab.send('Page.handleJavaScriptDialog', { accept: false }).catch(() => {});
-      if (method === 'Runtime.exceptionThrown') notes.push(`Page error: ${(p.exceptionDetails?.exception?.description || p.exceptionDetails?.text || 'unknown').split('\n')[0]}`);
+    let loaded = false, status = 0, navError = '', lastNet = Date.now();
+    await tab.prepare({
+      delay,
+      onLoad: () => { loaded = true; },
+      onStatus: (s) => { status = s; },
+      onRequestStart: (reqId) => { pending.set(reqId, Date.now()); lastNet = Date.now(); },
+      onRequestEnd: (reqId) => { pending.delete(reqId); lastNet = Date.now(); },
+      onError: (msg) => { notes.push(`Page error: ${msg}`); },
+      onNavError: (err) => { navError = err; },
     });
-    await Promise.all(['Page.enable', 'Runtime.enable', 'Network.enable'].map((m) => tab.send(m)));
-    mainFrame = (await tab.send('Page.getFrameTree')).frameTree.frame.id;
-    await tab.send('Emulation.setDeviceMetricsOverride', { width, height, deviceScaleFactor: 1, mobile: width < 700 });
-    if (width < 700) await tab.send('Emulation.setTouchEmulationEnabled', { enabled: true });
-    await tab.send('Network.setCacheDisabled', { cacheDisabled: true });
-    if (delay) await tab.send('Fetch.enable', { patterns: ['Image', 'XHR', 'Fetch'].map((resourceType) => ({ resourceType })) });
-    await tab.send('Page.addScriptToEvaluateOnNewDocument', { source: DETECT + '\nif (window === top) __unslopWatch();' });
+    await tab.resize(width, height, width < 700);
+    await tab.preload(DETECT + '\nif (window === top) __unslopWatch();');
 
     // Film an action until the page settles: no requests, no skeleton or spinner, no recent change of loading state.
     const quiet = Math.max(700, delay + 300);
@@ -309,8 +554,8 @@ export async function scanView(browser, url, { width, height, dir, delay = 900, 
       const film = (async () => {
         while (filming && dir) {
           const at = Date.now() - start;
-          const shot = await tab.send('Page.captureScreenshot', { format: 'jpeg', quality: 60 }, 1000).catch(() => null);
-          if (shot && shot.data !== frames.at(-1)?.data) frames.push({ at, data: shot.data });
+          const data = await tab.screenshot({ format: 'jpeg', quality: 60, limit: 1000 }).catch(() => null);
+          if (data && data !== frames.at(-1)?.data) frames.push({ at, data });
           await sleep(90);
         }
       })();
@@ -319,6 +564,7 @@ export async function scanView(browser, url, { width, height, dir, delay = 900, 
         const from = Date.now();
         const calm = () => tab.eval(`(()=>{const p=window.__unslopLog?.phases.at(-1);return !p||(!/skeleton|spinner/.test(p.kind)&&Date.now()-p.at>${quiet})})()`).catch(() => false);
         while (!settled && Date.now() - from < 15000) {
+          if (navError) throw new Error(`Could not open ${url}: ${navError}. Is the dev server running?`);
           await sleep(60);
           settled = loaded && !busy() && Date.now() - lastNet > quiet && await calm();
         }
@@ -329,10 +575,7 @@ export async function scanView(browser, url, { width, height, dir, delay = 900, 
       return { log, frames };
     };
 
-    let { log, frames } = await record(async () => {
-      const nav = await tab.send('Page.navigate', { url });
-      if (nav.errorText) throw new Error(`Could not open ${url}: ${nav.errorText}. Is the dev server running?`);
-    });
+    let { log, frames } = await record(() => tab.navigate(url));
     if (status >= 400) notes.push(`The page answered with HTTP ${status}.`);
     const landed = await tab.eval('location.href');
     if (landed.split('#')[0] !== new URL(url).href.split('#')[0]) notes.push(`Redirected to ${landed}. Check this is the page you meant, not a sign-in screen.`);
@@ -353,7 +596,7 @@ export async function scanView(browser, url, { width, height, dir, delay = 900, 
       const change = await hoverChange(tab, i);
       if (change !== 'fill') found.findings.push({ rule: 25, confidence: change === 'none' ? 'high' : 'review', message: change === 'none' ? 'Rows can be clicked but nothing changes under the mouse' : 'Under the mouse only the text changes, not the row', selector: target.selector, text: '', count: 1, boxes: [target.box] });
     }
-    if (tab.mouse && found.hover.length) await tab.send('Input.dispatchMouseEvent', { type: 'mouseMoved', ...tab.mouse }).then(() => sleep(250)); // back to where the steps left it
+    if (tab.mouse && found.hover.length) await tab.mouseMove(tab.mouse.x, tab.mouse.y).then(() => sleep(250)); // back to where the steps left it
     if (found.wrapped.length) notes.push(`Short labels break onto a second line at this size: ${[...new Set(found.wrapped)].slice(0, 5).map((t) => `"${t}"`).join(', ')}.`);
     if (found.scroller) notes.push(`"${found.scroller.selector}" scrolls inside the page and hides ${found.scroller.hidden}px. Scan again with --viewport ${width}x${height + found.scroller.hidden} to see all of it.`);
 
@@ -460,7 +703,7 @@ export async function scan(target, opt = {}) {
   const dir = resolve(opt.out || join('.unslop', stamp()));
   let browser;
   try {
-    browser = await openBrowser(opt.cdp);
+    browser = await openBrowser({ cdp: opt.cdp, browser: typeof opt.browser === 'string' ? opt.browser : undefined });
     const results = await Promise.all(views.map(([width, height]) => scanView(browser, url, { width, height, dir, delay: opt.delay === undefined ? 900 : +opt.delay, steps: opt.do })));
     const report = { target, steps: opt.do || '', views: results };
     if (!opt.out) writeFileSync(join(dirname(dir), '.gitignore'), '*\n');
@@ -477,7 +720,8 @@ export async function pages(targets, opt = {}) {
   const dir = resolve(opt.out || join('.unslop', `pages-${stamp()}`));
   mkdirSync(dir, { recursive: true });
   if (!opt.out) writeFileSync(join(dirname(dir), '.gitignore'), '*\n');
-  const sites = [], browser = opt.browser || await openBrowser(opt.cdp);
+  const shared = opt.browser && typeof opt.browser === 'object' ? opt.browser : null;
+  const sites = [], browser = shared || await openBrowser({ cdp: opt.cdp, browser: typeof opt.browser === 'string' ? opt.browser : undefined });
   try {
     let entries = targets.map((t) => ({ target: t, name: '' }));
     if (opt.tabs && targets.length === 1) {
@@ -485,9 +729,8 @@ export async function pages(targets, opt = {}) {
       if (site) sites.push(site);
       const probe = await browser.tab();
       try {
-        await probe.send('Page.enable');
-        await probe.send('Emulation.setDeviceMetricsOverride', { width, height, deviceScaleFactor: 1, mobile: width < 700 });
-        await probe.send('Page.navigate', { url });
+        await probe.resize(width, height, width < 700);
+        await probe.navigate(url);
         await sleep(800);
         const found = await probe.eval(`[...document.querySelectorAll(${JSON.stringify(opt.tabs)})].filter(e=>e.getClientRects().length).map((e,i)=>({i,label:(e.innerText||e.getAttribute('aria-label')||'').trim()||'Tab '+(i+1)}))`);
         if (!found.length) throw new Error(`--tabs "${opt.tabs}" matched nothing on ${targets[0]}`);
@@ -524,12 +767,12 @@ export async function pages(targets, opt = {}) {
     await sheet(browser, rows.map((r) => ({ label: r.name || r.v.column?.title || r.target, src: 'data:image/png;base64,' + readFileSync(r.shot).toString('base64'), lines: [line.left * scale, line.right * scale - 1] })), file, cell, Math.min(3, rows.length));
     out.push('', `Side by side, with ${agreed ? 'the shared column' : "the first page's column"} as dashed lines: ${file}`, `Full captures: ${dir}`);
     return { off, md: out.join('\n'), rows };
-  } finally { if (!opt.browser) await browser.close(); for (const site of sites) site.close(); }
+  } finally { if (!shared) await browser.close(); for (const site of sites) site.close(); }
 }
 
-export async function compare(before, after) {
+export async function compare(before, after, opt = {}) {
   const [a, b] = [before, after].map((d) => JSON.parse(readFileSync(join(d, 'report.json'), 'utf8')));
-  const out = [], browser = await openBrowser();
+  const out = [], browser = await openBrowser({ cdp: opt.cdp, browser: typeof opt.browser === 'string' ? opt.browser : undefined });
   try {
     for (const v of b.views) {
       const old = a.views.find((x) => x.viewport === v.viewport);
@@ -557,7 +800,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1]
     for (let i = 0; i < rest.length; i++) {
       if (!rest[i].startsWith('--')) { args.push(rest[i]); continue; }
       const key = rest[i].slice(2);
-      if (!['out', 'viewport', 'delay', 'do', 'tabs', 'root', 'cdp'].includes(key) || rest[i + 1] === undefined) throw new Error(`Unknown or incomplete option --${key}\n\n${HELP}`);
+      if (!['out', 'viewport', 'delay', 'do', 'tabs', 'root', 'browser', 'cdp'].includes(key) || rest[i + 1] === undefined) throw new Error(`Unknown or incomplete option --${key}\n\n${HELP}`);
       opt[key] = rest[++i];
     }
     if (typeof WebSocket === 'undefined') throw new Error(`Node 22 or newer is required (this is ${process.version}).`);
@@ -574,7 +817,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1]
       }
       console.log(`\nLook at the clean pictures first, then read ${join(dir, 'report.md')}`);
     } else if (cmd === 'pages' && (args.length > 1 || (args.length === 1 && opt.tabs))) console.log((await pages(args, opt)).md);
-    else if (cmd === 'compare' && args.length === 2) console.log(await compare(...args));
+    else if (cmd === 'compare' && args.length === 2) console.log(await compare(...args, opt));
     else { console.log(HELP); process.exitCode = cmd && cmd !== 'help' && cmd !== '--help' ? 1 : 0; }
   } catch (e) { console.error(e.message); process.exitCode = 1; }
 }

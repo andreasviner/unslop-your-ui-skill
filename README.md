@@ -3,7 +3,7 @@
 Copy and paste this into any LLM to use the skill:
 
 ```text
-Read SKILL.md from this repo (unslop-your-ui-skill) and follow it to unslop my UI at <URL or path>. Take desktop and mobile screenshots, fix all 40 rules in order, do a second pass to delete more, and compare before and after.
+Read SKILL.md from https://github.com/andreasviner/unslop-your-ui-skill and follow it to unslop my UI at <URL or path>. Take desktop and mobile screenshots, fix all 40 rules in order, do a second pass to delete more, and compare before and after.
 ```
 
 A 40-rule skill and zero-dependency Chrome scanner for cleaning up AI-generated UI, based on [@gkurttech](https://x.com/gkurttech)'s 4-part *"How to unslop your UI"* series.

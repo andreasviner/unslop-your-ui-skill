@@ -17,7 +17,7 @@ Forty rules for removing AI-generated UI habits, run as a loop: **screenshot, ju
 ## Modes
 
 - **`unslop`** *(default)*: Run steps 1 to 5.
-- **`unslop review`**: Apply **one visual change at a time**, capture a before/after screenshot for each single change, open the local review page so the user can Accept, Decline, or add a Note to each change one by one, then revert declined items and apply notes (step 6).
+- **`unslop review`**: Run a live review session (`review init`, edit one change at a time + `review step`, then `review serve`). Shows live PC & Phone HTML before/after + HTML/CSS diffs; declining any change live-updates all later previews without it, and finishing automatically keeps accepted changes and reverts declined ones (step 6).
 - **`unslop audit`**: Run steps 1 to 3, report findings, edit nothing.
 - **`unslop build`**: Read [references/real-app-patterns.md](references/real-app-patterns.md), build with the 40 rules in mind, then run steps 2 to 5.
 
@@ -146,29 +146,28 @@ node <skill>/scripts/unslop.mjs compare .unslop/before .unslop/after
 
 **Keep the report short:** 1-sentence summary, compare image path, fixes by rule + file, **deleted items list**, intentional keeps with reasons, and open questions. Add `.unslop/` to `.gitignore` if missing; do not commit it.
 
-### 6. One-change-at-a-time review (`unslop review` mode)
-Never bundle 20 edits into one before/after image. Make **one isolated visual change per card** so the user sees immediately what changed:
-1. Take the baseline screenshot into `.unslop/s00` (step 2).
+### 6. Live one-change-at-a-time review (`unslop review` mode)
+Never bundle 20 edits into one before/after view. Use the live HTML review framework so each change is an isolated, replayable patch — if the user **Declines** an earlier change, all later previews live-update without it, and **Finish review** automatically writes only accepted changes to disk:
+1. Start a review session (snapshots the workspace baseline and captures PC `1440x900` + Phone `390x844` live HTML):
+   ```bash
+   node <skill>/scripts/unslop.mjs review init <url-or-file>
+   ```
+   Pass `--do "<steps>"` if a state requires clicks first, or `--root <dir>` if the project root differs from cwd.
 2. For each individual visual fix (one rule / one clear change at a time):
    - Apply only that single fix in source.
-   - Capture the updated page into `.unslop/s01`, `.unslop/s02`, ... using `--delay 0 --viewport 1440x900` for fast static captures (include `390x844` or `--delay 900` when the change affects mobile or loading).
-   - Record an entry in `.unslop/review.json` where `before` is the previous step folder and `after` is the new step folder. Keep `title` to **3 to 7 plain words** (no paragraphs or multi-sentence summaries):
-     ```json
-     {
-       "target": "http://localhost:3000",
-       "changes": [
-         { "id": "1", "rule": 14, "title": "Remove eyebrow label", "file": "src/Hero.tsx", "before": "s00", "after": "s01" },
-         { "id": "2", "rule": 1, "title": "Remove colored left borders", "file": "src/Orders.tsx", "before": "s01", "after": "s02" }
-       ]
-     }
+   - Record the step (keep `--title` to **3 to 7 plain words**):
+     ```bash
+     node <skill>/scripts/unslop.mjs review step --rule 14 --title "Remove eyebrow label"
      ```
-   - Track how to revert each single change cleanly (e.g., separate local commits or saved diffs per step).
-3. Launch the review deck:
+     This automatically detects changed files, saves a 3-way replayable patch, captures fresh PC & Phone live HTML, and prints the exact **rendered HTML diff, CSS diff, style changes, and rule delta** directly to stdout (and saves them in `.unslop/review/steps/0N/diff.md`). Use `node <skill>/scripts/unslop.mjs review undo` to cleanly revert the last step if a check shows a regression.
+3. Launch the live-updating review server:
    ```bash
-   node <skill>/scripts/unslop.mjs review .unslop/review.json
+   node <skill>/scripts/unslop.mjs review serve
    ```
-   The page shows **one change at a time** (auto-cropped to the exact changed region, with `Focused` / `Full page` / `Slider` toggles, minimal text, and `Accept` / `Decline` / `Note` controls + `A`/`D`/`N` shortcuts). Pass `--static` if no local browser can connect.
-4. When the user finishes, read `.unslop/review-decisions.json`, keep **Accepted** items, cleanly revert every **Declined** item, apply every **Note**, and run a final desktop + mobile `scan` to verify.
+   The page renders live before/after HTML with a **PC / Phone** toggle (`V`), **Side by side / Slider / HTML diff** (`1`/`2`/`3`), **Highlight diff**, and **Accept / Decline / Note** (`A`/`D`/`N`). Declining change #1 live-replays subsequent patches without #1 so #1 immediately disappears from changes #2, #3, and the final combined Summary preview. Pass `--static` for an offline standalone HTML export.
+4. When the user clicks **Finish review**, accepted changes are already synced to disk and declined changes are automatically reverted. Read `.unslop/review/review-decisions.json` (and `.md`), apply any **Notes**, and run a final desktop + mobile `scan` to verify.
+
+You can also run `node <skill>/scripts/unslop.mjs diff <before> <after>` at any time to inspect direct PC & Phone HTML, CSS, style, and rule diffs between any two URLs or files.
 
 ## What Stays
 

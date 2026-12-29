@@ -23,7 +23,7 @@ Ask your agent to run any of these:
 | Mode | What it does |
 | :--- | :--- |
 | **`unslop`** *(default)* | Screenshot the UI, fix all 40 rules in order, run a second pass to delete more, and verify before/after. |
-| **`unslop review`** | Apply one visual change at a time, then open a local review page showing each single before/after diff one by one to **Accept**, **Decline**, or add a **Note**. |
+| **`unslop review`** | Apply one visual change at a time, then open a live-updating HTML review server with **PC / Phone** toggle and **HTML diff** view. Declining an earlier change removes it live from all later previews, and finishing keeps accepted changes and reverts declined ones automatically. |
 | **`unslop audit`** | Screenshot and report findings across all 40 rules without editing any files. |
 | **`unslop build`** | Build new UI following real-app patterns and all 40 rules, then screenshot and verify it. |
 
@@ -35,14 +35,19 @@ Run the scanner directly (needs Node 22+ and Chrome, Chromium, or Edge):
 node scripts/unslop.mjs scan http://localhost:3000 --out .unslop/before
 node scripts/unslop.mjs pages http://localhost:3000 --tabs ".tab-btn"
 node scripts/unslop.mjs compare .unslop/before .unslop/after
-node scripts/unslop.mjs review .unslop/review.json
+node scripts/unslop.mjs diff examples/01-before.html examples/01-after.html
+
+# Live-updating review session (PC / Phone toggle + live HTML + patch replay)
+node scripts/unslop.mjs review init http://localhost:3000
+node scripts/unslop.mjs review step --rule 14 --title "Remove eyebrow label"
+node scripts/unslop.mjs review serve
 ```
 
 ## What's Inside
 
 - [`SKILL.md`](./SKILL.md): All 40 rules, modes, fix order, workflow, and what stays.
 - [`references/`](./references/rules.md): Exceptions per rule (`rules.md`), real-app layouts (`real-app-patterns.md`), and loading/CLS/scrollbar/motion fixes (`loading-and-stability.md`).
-- [`scripts/`](./scripts/unslop.mjs): Headless Chrome scanner (`unslop.mjs`, `detect.js`), interactive before/after review page (`review.mjs`), and test suite (`test.mjs`).
+- [`scripts/`](./scripts/unslop.mjs): Headless Chrome scanner (`unslop.mjs`, `detect.js`), HTML snapshot & diff engine (`snapshot.mjs`), 3-way patch replay (`patches.mjs`, `session.mjs`), live review server (`review.mjs`), and test suite (`test.mjs`, `test-review.mjs`).
 - [`examples/`](./examples/): Small before/after HTML examples for all 40 rules.
 - [`.dev/`](./.dev/README.md): The three original AI-generated skill drafts that were merged to build this repo.
 

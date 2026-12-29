@@ -99,7 +99,8 @@ export async function openBrowser(cdp) {
         '--headless=new', '--remote-debugging-port=0', `--user-data-dir=${profile}`, '--no-first-run', '--no-default-browser-check',
         // Without a screen Chrome reports no mouse, and styles inside @media (hover: hover) would never apply.
         '--blink-settings=primaryHoverType=2,availableHoverTypes=2,primaryPointerType=4,availablePointerTypes=4',
-        '--mute-audio', '--disable-background-timer-throttling', '--disable-renderer-backgrounding',
+        '--mute-audio', '--password-store=basic', '--use-mock-keychain',
+        '--disable-background-timer-throttling', '--disable-renderer-backgrounding',
         '--disable-backgrounding-occluded-windows', ...extraArgs, ...more, 'about:blank',
       ], { stdio: ['ignore', 'ignore', 'pipe'], detached: process.platform !== 'win32' });
       let err = '';

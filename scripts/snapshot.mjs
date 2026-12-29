@@ -408,6 +408,8 @@ export async function captureViewportSnapshot(browser, url, {
       if (loaded && !busy() && Date.now() - lastNet > quiet) break;
     }
     await tab.eval('document.fonts && document.fonts.ready ? document.fonts.ready.catch(()=>{}) : true').catch(() => {});
+    // Finish finite entrance animations so mid-frame color/opacity states don't create noisy diffs
+    await tab.eval(`(() => { for (const a of document.getAnimations ? document.getAnimations() : []) { const it = a.effect && a.effect.getTiming && a.effect.getTiming().iterations; if (it !== Infinity) { try { a.finish(); } catch {} } } })()`).catch(() => {});
     if (steps) {
       await runSteps(tab, steps);
       await sleep(250);
